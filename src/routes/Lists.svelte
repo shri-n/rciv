@@ -1,0 +1,293 @@
+<script lang="ts">
+  import { push } from "svelte-spa-router";
+  import { api, errorMessage, type ListSummary } from "$lib/api";
+  import { fmtDate } from "$lib/format";
+  import { toast, toastError } from "$lib/toast.svelte";
+  import Icon from "$components/Icon.svelte";
+
+  let lists = $state<ListSummary[]>([]);
+  let loading = $state(true);
+  let error = $state<string | null>(null);
+  let showForm = $state(false);
+  let name = $state("");
+  let description = $state("");
+  let ranked = $state(false);
+  let busy = $state(false);
+  let confirmDelete = $state<string | null>(null);
+
+  async function load() {
+    try {
+      lists = await api.lists();
+      error = null;
+    } catch (e) {
+      error = errorMessage(e);
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    void load();
+  });
+
+  async function create() {
+    if (!name.trim() || busy) return;
+    busy = true;
+    try {
+      const list = await api.createList(name.trim(), description.trim() || null, ranked);
+      toast("List created", "success");
+      push(`/lists/${encodeURIComponent(list.id)}`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function remove(id: string) {
+    try {
+      await api.deleteList(id);
+      confirmDelete = null;
+      toast("List deleted", "success");
+      await load();
+    } catch (e) {
+      toastError(e);
+    }
+  }
+
+  function open(l: ListSummary) {
+    push(`/lists/${encodeURIComponent(l.id)}`);
+  }
+</script>
+
+<div class="fade-up">
+  <div class="head">
+    <h1 class="page-title">Lists</h1>
+    <button type="button" class="btn-amber" onclick={() => (showForm = !showForm)}>
+      <Icon name={showForm ? "x" : "plus"} size={17} /> {showForm ? "Cancel" : "New list"}
+    </button>
+  </div>
+
+  {#if showForm}
+    <form class="panel new-form fade-up" onsubmit={(e) => { e.preventDefault(); create(); }}>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label class="field">
+          <span>Name *</span>
+          <input class="input-dark" bind:value={name} placeholder="e.g. Comfort watches" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Description</span>
+          <input class="input-dark" bind:value={description} placeholder="Optional" autocomplete="off" />
+        </label>
+      </div>
+      <div class="form-foot">
+        <label class="ranked-check">
+          <input type="checkbox" bind:checked={ranked} />
+          <span>Ranked list</span>
+        </label>
+        <button type="submit" class="btn-amber" disabled={busy || !name.trim()}>
+          {busy ? "Creating…" : "Create list"}
+        </button>
+      </div>
+    </form>
+  {/if}
+
+  {#if error}
+    <div class="panel p-5 mt-4 text-center text-[var(--danger)]">{error}</div>
+  {:else if loading}
+    <div class="muted text-center py-10">Loading lists…</div>
+  {:else if lists.length === 0}
+    <div class="panel empty mt-4">
+      <div class="empty-icon"><Icon name="lists" size={26} /></div>
+      <p class="font-semibold text-lg">No lists yet</p>
+      <p class="muted text-sm mt-1">Group favourites, ranked rankings, watchlists — anything.</p>
+      <button class="btn-amber mt-4" onclick={() => (showForm = true)}>
+        <Icon name="plus" size={17} /> New list
+      </button>
+    </div>
+  {:else}
+    <div class="list-grid">
+      {#each lists as l (l.id)}
+        <div class="panel list-card">
+          <button type="button" class="list-main" onclick={() => open(l)}>
+            <div class="flex items-center gap-2">
+              <h3 class="list-name">{l.name}</h3>
+              {#if l.ranked}<span class="ranked-pill">Ranked</span>{/if}
+            </div>
+            {#if l.description}<p class="list-desc line-clamp-2">{l.description}</p>{/if}
+            <div class="list-meta muted">
+              <span>{l.count} item{l.count === 1 ? "" : "s"}</span>
+              <span>·</span>
+              <span>Updated {fmtDate(l.updatedAt, { month: "short", day: "numeric" })}</span>
+            </div>
+          </button>
+          <div class="list-actions">
+            {#if confirmDelete === l.id}
+              <span class="text-xs muted">Delete?</span>
+              <button type="button" class="mini danger" onclick={() => remove(l.id)}>Yes</button>
+              <button type="button" class="mini" onclick={() => (confirmDelete = null)}>No</button>
+            {:else}
+              <button type="button" class="icon-btn" aria-label="Delete list" onclick={() => (confirmDelete = l.id)}>
+                <Icon name="trash" size={16} />
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  .page-title {
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    margin: 0;
+  }
+  .new-form {
+    margin-top: 1rem;
+    padding: 1.1rem;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 12.5px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .field .input-dark {
+    font-size: 14px;
+  }
+  .form-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 0.9rem;
+    flex-wrap: wrap;
+  }
+  .ranked-check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 13.5px;
+    color: #d5dae2;
+    cursor: pointer;
+  }
+  .ranked-check input {
+    accent-color: var(--accent);
+    width: 16px;
+    height: 16px;
+  }
+  .list-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+    margin-top: 1.2rem;
+  }
+  @media (min-width: 820px) {
+    .list-grid {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+  .list-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.4rem 0.5rem 0.4rem 0.25rem;
+    transition: background 0.15s ease;
+  }
+  .list-card:hover {
+    background: var(--panel-2);
+  }
+  .list-main {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    padding: 0.75rem 0.85rem;
+    color: inherit;
+  }
+  .list-name {
+    font-size: 16.5px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .ranked-pill {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--accent);
+    background: rgba(245, 165, 36, 0.13);
+    border-radius: 999px;
+    padding: 0.12rem 0.5rem;
+  }
+  .list-desc {
+    color: var(--muted);
+    font-size: 13.5px;
+    margin: 0.4rem 0 0;
+    line-height: 1.45;
+  }
+  .list-meta {
+    display: flex;
+    gap: 0.4rem;
+    font-size: 12.5px;
+    margin-top: 0.55rem;
+  }
+  .list-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding-top: 0.55rem;
+    flex-shrink: 0;
+  }
+  .icon-btn {
+    background: transparent;
+    border: 0;
+    color: var(--dim);
+    padding: 0.4rem;
+    border-radius: 8px;
+  }
+  .icon-btn:hover {
+    color: var(--danger);
+    background: rgba(248, 113, 113, 0.1);
+  }
+  .mini {
+    background: var(--chip);
+    border: 0;
+    border-radius: 8px;
+    padding: 0.25rem 0.55rem;
+    font-size: 12px;
+    color: var(--text);
+  }
+  .mini.danger {
+    background: var(--danger);
+    color: #2b0b0b;
+    font-weight: 700;
+  }
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 2.6rem 1.25rem;
+  }
+  .empty-icon {
+    width: 58px;
+    height: 58px;
+    border-radius: 18px;
+    display: grid;
+    place-items: center;
+    background: rgba(245, 165, 36, 0.12);
+    color: var(--accent);
+    margin-bottom: 0.9rem;
+  }
+</style>

@@ -1,0 +1,258 @@
+<script lang="ts">
+  import { push } from "svelte-spa-router";
+  import { api, errorMessage, type Card, type LibraryFilter } from "$lib/api";
+  import Icon from "$components/Icon.svelte";
+  import MediaCard from "$components/MediaCard.svelte";
+
+  const kinds = [
+    { id: "all", label: "All" },
+    { id: "movie", label: "Movie" },
+    { id: "tv", label: "TV" },
+    { id: "anime", label: "Anime" },
+    { id: "manga", label: "Manga" },
+    { id: "book", label: "Book" },
+    { id: "game", label: "Game" },
+    { id: "collection", label: "Collection" },
+  ];
+  const statuses = [
+    { id: "any", label: "Status: Any" },
+    { id: "active", label: "Active" },
+    { id: "planned", label: "Planned" },
+    { id: "paused", label: "Paused" },
+    { id: "completed", label: "Finished" },
+    { id: "dropped", label: "Dropped" },
+  ];
+  const sorts = [
+    { id: "recent", label: "Recently updated" },
+    { id: "finished", label: "Date finished" },
+    { id: "added", label: "Date added" },
+    { id: "title", label: "Title A–Z" },
+    { id: "rating", label: "Rating" },
+    { id: "year", label: "Year" },
+    { id: "progress", label: "Progress" },
+  ];
+
+  let kind = $state("all");
+  let status = $state("any");
+  let sort = $state("recent");
+  let view = $state<"grid" | "list">("grid");
+  let favOnly = $state(false);
+
+  let cards = $state<Card[]>([]);
+  let loading = $state(true);
+  let error = $state<string | null>(null);
+
+  const hasFilters = $derived(kind !== "all" || status !== "any" || favOnly);
+
+  $effect(() => {
+    const f: LibraryFilter = {
+      kind: kind === "all" ? null : kind,
+      status: status === "any" ? null : status,
+      favorite: favOnly ? true : null,
+      q: null,
+      sort,
+      list: null,
+      tag: null,
+    };
+    let cancelled = false;
+    loading = true;
+    api
+      .library(f)
+      .then((res) => {
+        if (cancelled) return;
+        cards = res;
+        error = null;
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        error = errorMessage(e);
+      })
+      .finally(() => {
+        if (!cancelled) loading = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function clearFilters() {
+    kind = "all";
+    status = "any";
+    favOnly = false;
+  }
+</script>
+
+<div class="fade-up">
+  <div class="lib-head">
+    <div class="flex items-baseline gap-3">
+      <h1 class="page-title">Library</h1>
+      <span class="count muted">{cards.length} item{cards.length === 1 ? "" : "s"}</span>
+    </div>
+    <div class="view-toggle">
+      <button type="button" class={view === "grid" ? "vt-btn active" : "vt-btn"} onclick={() => (view = "grid")} title="Grid view">
+        <Icon name="grid" size={16} /> <span class="hidden sm:inline">Grid</span>
+      </button>
+      <button type="button" class={view === "list" ? "vt-btn active" : "vt-btn"} onclick={() => (view = "list")} title="List view">
+        <Icon name="listview" size={16} /> <span class="hidden sm:inline">List</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="chips-row">
+    {#each kinds as k}
+      <button type="button" class={kind === k.id ? "chip active" : "chip"} onclick={() => (kind = k.id)}>
+        {k.label}
+      </button>
+    {/each}
+  </div>
+
+  <div class="toolbar">
+    <button type="button" class={favOnly ? "chip fav-chip active" : "chip fav-chip"} onclick={() => (favOnly = !favOnly)} title="Favorites only">
+      ♥ Favorites
+    </button>
+    <select class="input-dark tool-select" bind:value={status} aria-label="Filter by status">
+      {#each statuses as s}
+        <option value={s.id}>{s.label}</option>
+      {/each}
+    </select>
+    <select class="input-dark tool-select" bind:value={sort} aria-label="Sort by">
+      {#each sorts as s}
+        <option value={s.id}>Sort: {s.label}</option>
+      {/each}
+    </select>
+  </div>
+
+  {#if error}
+    <div class="panel p-5 mt-4 text-center">
+      <p class="text-[var(--danger)] mb-2">{error}</p>
+      <p class="muted text-sm">The library could not be loaded.</p>
+    </div>
+  {:else if !loading && cards.length === 0}
+    {#if hasFilters}
+      <div class="panel empty-state mt-5">
+        <p class="font-semibold">No items match these filters</p>
+        <p class="muted text-sm mt-1">Try a different type or clear the filters.</p>
+        <button class="btn-ghost mt-4" onclick={clearFilters}>Clear filters</button>
+      </div>
+    {:else}
+      <div class="panel empty-state mt-5">
+        <p class="font-semibold">Your library is empty</p>
+        <p class="muted text-sm mt-1">Search TMDB, AniList, Google Books or RAWG to add your first title.</p>
+        <button class="btn-amber mt-4" onclick={() => push("/search")}>
+          <Icon name="search" size={17} /> Search titles
+        </button>
+      </div>
+    {/if}
+  {:else}
+    <div class={["items-area", view, loading && cards.length > 0 ? "dim" : ""].join(" ")}>
+      {#each cards as card (card.id)}
+        <MediaCard {card} layout={view} />
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .page-title {
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    margin: 0;
+  }
+  .lib-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  .count {
+    font-size: 14px;
+  }
+  .view-toggle {
+    display: inline-flex;
+    background: var(--chip);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .vt-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: transparent;
+    border: 0;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 999px;
+    padding: 0.38rem 0.8rem;
+  }
+  .vt-btn.active {
+    background: var(--accent);
+    color: #17110a;
+  }
+  .chips-row {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-top: 1.05rem;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    margin-top: 0.75rem;
+  }
+  .tool-select {
+    width: auto;
+    height: 38px;
+    padding-top: 0;
+    padding-bottom: 0;
+    padding-left: 0.85rem;
+    font-size: 13.5px;
+    background-color: var(--chip);
+    border-color: transparent;
+  }
+  .items-area {
+    margin-top: 1.4rem;
+  }
+  .items-area.grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.35rem 0.9rem;
+  }
+  @media (min-width: 560px) {
+    .items-area.grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1024px) {
+    .items-area.grid {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 1.6rem 1.15rem;
+    }
+  }
+  @media (min-width: 1360px) {
+    .items-area.grid {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+  }
+  .items-area.list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+  .items-area.dim {
+    opacity: 0.65;
+    transition: opacity 0.15s ease;
+  }
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 2.4rem 1.25rem;
+  }
+</style>

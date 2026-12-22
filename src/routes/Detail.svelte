@@ -1,0 +1,2402 @@
+<script lang="ts">
+  import { push } from "svelte-spa-router";
+  import {
+    api,
+    errorMessage,
+    type Card,
+    type ChildItem,
+    type CollectionLink,
+    type Detail,
+    type EventInfo,
+    type ListSummary,
+    type MediaEdit,
+    type SeasonProgress,
+  } from "$lib/api";
+  import { eventDetail, eventTitle, fmtDate, fmtNumber, kindLabel, statusLabel, trimmed } from "$lib/format";
+  import { toast, toastError } from "$lib/toast.svelte";
+  import Icon from "$components/Icon.svelte";
+  import Poster from "$components/Poster.svelte";
+  import ProgressBar from "$components/ProgressBar.svelte";
+  import Stars from "$components/Stars.svelte";
+  import NoteDialog from "$components/NoteDialog.svelte";
+
+  let { params = {} as Record<string, string> } = $props();
+  const mediaId = $derived(decodeURIComponent(params.id ?? ""));
+
+  let d = $state<Detail | null>(null);
+  let loading = $state(true);
+  let error = $state<string | null>(null);
+  let tab = $state<"about" | "journey" | "review" | "children">("about");
+  let busy = $state(false);
+  let confirmRemove = $state(false);
+  let revealed = $state<Record<string, boolean>>({});
+  let initializedFor = "";
+
+  const media = $derived(d?.media ?? null);
+  const entry = $derived(d?.entry ?? null);
+  const progress = $derived(d?.progress ?? null);
+  const session = $derived(d?.session ?? null);
+  const seasons = $derived(progress?.seasons ?? []);
+  const currentSeason = $derived(seasons.find((s) => s.season === progress?.currentSeason) ?? null);
+  const quickStep = $derived.by(() => {
+    switch (media?.unit) {
+      case "pg":
+        return 10;
+      case "ep":
+      case "ch":
+      case "h":
+        return 1;
+      default:
+        return 1;
+    }
+  });
+  const quickLabel = $derived.by(() => {
+    if (!entry) return "";
+    if (!session) return "Start";
+    if (session.status === "completed") return "Rewatch ↻";
+    switch (media?.unit) {
+      case "ep":
+        return "+1 ep";
+      case "pg":
+        return "+10 pg";
+      case "ch":
+        return "+1 ch";
+      case "h":
+        return "+1 h";
+      case "min":
+        return "Mark watched";
+      default:
+        return "+1";
+    }
+  });
+  const heroMeta = $derived.by(() => {
+    if (!media) return "";
+    const parts: string[] = [kindLabel(media.type)];
+    if (media.year) parts.push(String(media.year));
+    if (media.type === "collection" && progress?.total != null) {
+      parts.push(`${progress.total} item${progress.total === 1 ? "" : "s"}`);
+    }
+    if (seasons.length > 0) parts.push(`${seasons.length} season${seasons.length === 1 ? "" : "s"}`);
+    else if (media.total != null && media.unit && media.unit !== "min") parts.push(`${media.total} ${media.unit}`);
+    else if (media.total != null && media.unit === "min") {
+      const h = Math.floor(media.total / 60);
+      const m = media.total % 60;
+      parts.push(h > 0 ? `${h}h ${m}m` : `${m}m`);
+    }
+    if (media.genres.length > 0) parts.push(media.genres.slice(0, 3).join(", "));
+    return parts.join(" · ");
+  });
+  const progressSummary = $derived.by(() => {
+    if (!progress) return "";
+    if (seasons.length > 0) {
+      const cur = currentSeason;
+      const epText = cur
+        ? `S${cur.season} · E${Math.min(cur.position + (cur.done ? 0 : 1), cur.total ?? cur.position)} / ${cur.total ?? "?"}`
+        : `S${progress.currentSeason ?? 1}`;
+      return `${epText} — overall ${progress.watched}/${progress.total ?? "?"}`;
+    }
+    switch (media?.unit) {
+      case "ep":
+        return `E ${progress.watched}/${progress.total ?? "?"}`;
+      case "pg":
+        return `p ${progress.watched}/${progress.total ?? "?"}`;
+      case "ch":
+        return `Ch ${progress.watched}/${progress.total ?? "?"}`;
+      case "h":
+        return `${progress.watched}h/${progress.total ?? "?"}`;
+      case "min":
+        return progress.watched > 0 ? "Watched" : `Not started · ${media?.total ?? "?"} min`;
+      default:
+        return `${progress.watched}/${progress.total ?? "?"}`;
+    }
+  });
+
+  const heroProgressTitle = $derived.by(() => {
+    if (!progress) return "";
+    if (seasons.length > 0) {
+      const cur = currentSeason;
+      return cur
+        ? `Season ${cur.season} · Episode ${cur.position} of ${cur.total ?? "?"} — overall ${progress.watched}/${progress.total ?? "?"}`
+        : `Overall ${progress.watched}/${progress.total ?? "?"}`;
+    }
+    return progressSummary;
+  });
+
+  function sourceNote(source: string): string {
+    switch (source) {
+      case "tmdb":
+        return "Metadata from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.";
+      case "anilist":
+        return "Metadata from AniList.";
+      case "googlebooks":
+        return "Metadata from Google Books.";
+      case "openlibrary":
+        return "Metadata from Open Library.";
+      case "rawg":
+        return "Game data from RAWG.";
+      case "custom":
+        return "Manually added — stored locally.";
+      default:
+        return `Source: ${source}`;
+    }
+  }
+
+  async function reload() {
+    try {
+      d = await api.detail(mediaId);
+      error = null;
+    } catch (e) {
+      error = errorMessage(e);
+    }
+  }
+
+  $effect(() => {
+    const id = mediaId;
+    let cancelled = false;
+    loading = true;
+    error = null;
+    api
+      .detail(id)
+      .then((res) => {
+        if (cancelled) return;
+        d = res;
+        if (initializedFor !== id) {
+          initializedFor = id;
+          tab = res.entry ? "journey" : "about";
+        }
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        error = errorMessage(e);
+      })
+      .finally(() => {
+        if (!cancelled) loading = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  // --- review editor state --------------------------------------------------
+  let rating = $state<number | null>(null);
+  let reviewText = $state("");
+  let spoiler = $state(false);
+  let reviewSyncedFor = "";
+
+  $effect(() => {
+    const sid = session?.id ?? "";
+    if (sid !== reviewSyncedFor) {
+      reviewSyncedFor = sid;
+      rating = session?.rating ?? null;
+      reviewText = session?.review ?? "";
+      spoiler = session?.spoiler ?? false;
+    }
+  });
+
+  async function saveReview() {
+    if (!session || busy) return;
+    busy = true;
+    try {
+      await api.saveReview(session.id, rating, reviewText.trim() || null, spoiler);
+      toast("Review saved", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // --- status / library actions --------------------------------------------
+  async function setStatus(status: string) {
+    if (busy) return;
+    busy = true;
+    try {
+      await api.setStatus(mediaId, status);
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function addToLibrary() {
+    if (busy) return;
+    busy = true;
+    try {
+      await api.addMedia(mediaId);
+      toast("Added to your library", "success");
+      await reload();
+      tab = "journey";
+    } catch (e) {
+      toastError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function toggleFavorite() {
+    if (!entry || busy) return;
+    busy = true;
+    try {
+      await api.setFavorite(mediaId, !entry.favorite);
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function removeFromLibrary() {
+    if (busy) return;
+    busy = true;
+    try {
+      await api.deleteEntry(mediaId);
+      toast("Removed from library", "success");
+      push("/library");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function rewatch() {
+    if (busy) return;
+    busy = true;
+    try {
+      await api.startRewatch(mediaId);
+      toast("New run started", "success");
+      await reload();
+      tab = "journey";
+    } catch (e) {
+      toastError(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // --- progress actions -----------------------------------------------------
+  async function doQuickLog() {
+    if (!entry || busy) return;
+    if (!session) {
+      await setStatus("active");
+      return;
+    }
+    if (session.status === "completed") {
+      await rewatch();
+      return;
+    }
+    if (media?.unit === "min") {
+      await setStatus("completed");
+      return;
+    }
+    busy = true;
+    try {
+      await api.logProgress(session.id, session.position + quickStep, session.positionSeason, null, null);
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function finishSeason(s: SeasonProgress) {
+    if (!session || busy) return;
+    busy = true;
+    try {
+      const total = s.total && s.total > 0 ? s.total : s.position + 1;
+      await api.logProgress(session.id, total, s.season, null, null);
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      busy = false;
+    }
+  }
+
+  // "Watched through..." dialog
+  let throughOpen = $state(false);
+  let tSeason = $state(1);
+  let tValue = $state(1);
+  let tBusy = $state(false);
+
+  function openThrough(season?: number, value?: number) {
+    if (!session) return;
+    if (seasons.length > 0) {
+      tSeason = season ?? currentSeason?.season ?? seasons[0].season;
+      const target = seasons.find((s) => s.season === tSeason);
+      tValue = value ?? (target ? Math.min(target.position + 1, target.total ?? target.position + 1) : 1);
+      if (tValue < 1) tValue = 1;
+    } else {
+      tValue = value ?? session.position + 1;
+    }
+    throughOpen = true;
+  }
+
+  const throughSeasonInfo = $derived(seasons.find((s) => s.season === tSeason) ?? null);
+
+  async function saveThrough() {
+    if (!session || tBusy) return;
+    if (!Number.isFinite(tValue) || tValue < 0) {
+      toast("Enter a valid number.", "error");
+      return;
+    }
+    tBusy = true;
+    try {
+      await api.logProgress(session.id, Math.floor(tValue), seasons.length > 0 ? tSeason : null, null, null);
+      throughOpen = false;
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      tBusy = false;
+    }
+  }
+
+  // --- edit metadata ---------------------------------------------------------
+  let editOpen = $state(false);
+  let editBusy = $state(false);
+  let resetBusy = $state(false);
+  let eTitle = $state("");
+  let eYear = $state("");
+  let eTotal = $state("");
+  let eUnit = $state("");
+  let eCover = $state("");
+  let eGenres = $state("");
+  let eOverview = $state("");
+
+  function openEdit() {
+    if (!media) return;
+    eTitle = media.title;
+    eYear = media.year != null ? String(media.year) : "";
+    eTotal = media.total != null ? String(media.total) : "";
+    eUnit = media.unit ?? "";
+    eCover = media.cover ?? "";
+    eGenres = media.genres.join(", ");
+    eOverview = media.overview ?? "";
+    editOpen = true;
+  }
+
+  async function saveEdit() {
+    if (!media || editBusy) return;
+    const title = eTitle.trim();
+    if (!title) {
+      toast("Title cannot be empty.", "error");
+      return;
+    }
+    let year: number | null = null;
+    if (eYear.trim() !== "") {
+      year = Number(eYear);
+      if (!Number.isInteger(year) || year < 0 || year > 9999) {
+        toast("Year must be a whole number between 0 and 9999.", "error");
+        return;
+      }
+    }
+    let total: number | null = null;
+    if (eTotal.trim() !== "") {
+      total = Number(eTotal);
+      if (!Number.isInteger(total) || total <= 0) {
+        toast("Total must be a positive whole number.", "error");
+        return;
+      }
+    }
+    const cover = eCover.trim() || null;
+    if (cover && !/^https?:\/\//i.test(cover)) {
+      toast("Cover URL must start with http:// or https://.", "error");
+      return;
+    }
+    const edit: MediaEdit = {
+      title,
+      year,
+      cover,
+      total,
+      unit: eUnit.trim() || null,
+      overview: eOverview.trim() || null,
+      genres: eGenres
+        .split(",")
+        .map((g) => g.trim())
+        .filter(Boolean),
+    };
+    editBusy = true;
+    try {
+      await api.editMedia(mediaId, edit);
+      editOpen = false;
+      toast("Details updated", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      editBusy = false;
+    }
+  }
+
+  async function resetMetadata() {
+    if (!media || resetBusy) return;
+    resetBusy = true;
+    try {
+      await api.resetMediaMetadata(mediaId);
+      editOpen = false;
+      toast("Imported data restored", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      resetBusy = false;
+    }
+  }
+
+  // --- collections & children ------------------------------------------------
+  let collectionsOpen = $state(false);
+  let collectionLinks = $state<CollectionLink[]>([]);
+  let newCollectionName = $state("");
+  let collectionBusy = $state<string | null>(null);
+  let newCollectionBusy = $state(false);
+
+  let libraryCards = $state<Card[]>([]);
+  let cardsLoadedFor = "";
+
+  let addChildId = $state("");
+  let newChildTitle = $state("");
+  let newChildKind = $state("movie");
+  let childBusy = $state(false);
+  let newSeasonNumber = $state("");
+  let newSeasonTitle = $state("");
+  let newSeasonEpisodes = $state("");
+  let seasonBusy = $state(false);
+  let removingChildId = $state<string | null>(null);
+
+  const isCollection = $derived(media?.type === "collection");
+  const canAddSeasons = $derived(
+    !!entry && !!media && (media.type === "tv" || media.type === "anime" || seasons.length > 0),
+  );
+  const showChildrenTab = $derived(
+    !!entry &&
+      !!d &&
+      (d.children.length > 0 ||
+        isCollection ||
+        media?.type === "tv" ||
+        media?.type === "anime" ||
+        seasons.length > 0),
+  );
+  const availableChildren = $derived(
+    libraryCards.filter(
+      (c) => c.id !== mediaId && c.type !== "season" && !(d?.children ?? []).some((ch) => ch.id === c.id),
+    ),
+  );
+
+  async function loadLibraryCards() {
+    try {
+      libraryCards = await api.library({
+        kind: null,
+        status: null,
+        favorite: null,
+        q: null,
+        sort: "title",
+        list: null,
+        tag: null,
+      });
+    } catch {
+      // the picker simply stays empty; the detail view still works
+    }
+  }
+
+  $effect(() => {
+    // fetch the library choices once per media when a manager that needs them is visible
+    const id = mediaId;
+    if (!d || !entry) return;
+    if (cardsLoadedFor === id) return;
+    if (isCollection || tab === "children") {
+      cardsLoadedFor = id;
+      void loadLibraryCards();
+    }
+  });
+
+  async function loadCollectionLinks() {
+    try {
+      collectionLinks = await api.listCollections(mediaId);
+    } catch (e) {
+      toastError(e);
+    }
+  }
+
+  async function toggleCollections() {
+    collectionsOpen = !collectionsOpen;
+    listsOpen = false;
+    if (collectionsOpen) await loadCollectionLinks();
+  }
+
+  async function toggleCollection(link: CollectionLink) {
+    if (collectionBusy) return;
+    collectionBusy = link.id;
+    try {
+      if (link.contains) {
+        await api.unlinkChild(link.id, mediaId, "collection");
+        toast(`Removed from “${link.name}”`, "success");
+      } else {
+        await api.linkChild(link.id, mediaId, "collection", null, null);
+        toast(`Added to “${link.name}”`, "success");
+      }
+      await loadCollectionLinks();
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      collectionBusy = null;
+    }
+  }
+
+  async function createCollection() {
+    const name = newCollectionName.trim();
+    if (!name || newCollectionBusy) return;
+    newCollectionBusy = true;
+    try {
+      const cid = await api.createCollectionWithChild(name, mediaId);
+      newCollectionName = "";
+      collectionsOpen = false;
+      toast(`Added to new collection “${name}”`, "success");
+      push(`/media/${encodeURIComponent(cid)}`);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      newCollectionBusy = false;
+    }
+  }
+
+  async function addExistingChild() {
+    if (!addChildId || childBusy || !media) return;
+    childBusy = true;
+    try {
+      await api.linkChild(mediaId, addChildId, "collection", null, null);
+      addChildId = "";
+      await reload();
+      toast("Added to collection", "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      childBusy = false;
+    }
+  }
+
+  async function createNewChild() {
+    const title = newChildTitle.trim();
+    if (!title || childBusy || !media) return;
+    childBusy = true;
+    try {
+      await api.createCollectionChild(mediaId, {
+        title,
+        type: newChildKind,
+        year: null,
+        total: null,
+        unit: null,
+        cover: null,
+        overview: null,
+        genres: [],
+      });
+      newChildTitle = "";
+      await reload();
+      cardsLoadedFor = "";
+      toast("Created and added to collection", "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      childBusy = false;
+    }
+  }
+
+  async function addCustomSeason() {
+    if (seasonBusy || !media) return;
+    let seasonNumber: number | null = null;
+    if (newSeasonNumber.trim() !== "") {
+      seasonNumber = Number(newSeasonNumber);
+      if (!Number.isInteger(seasonNumber) || seasonNumber < 1 || seasonNumber > 1000) {
+        toast("Season number must be a whole number between 1 and 1000.", "error");
+        return;
+      }
+    }
+    let episodes: number | null = null;
+    if (newSeasonEpisodes.trim() !== "") {
+      episodes = Number(newSeasonEpisodes);
+      if (!Number.isInteger(episodes) || episodes <= 0) {
+        toast("Episodes must be a positive whole number.", "error");
+        return;
+      }
+    }
+    seasonBusy = true;
+    try {
+      await api.addSeason(
+        mediaId,
+        seasonNumber,
+        newSeasonTitle.trim() || null,
+        episodes,
+        null,
+        null,
+      );
+      newSeasonNumber = "";
+      newSeasonTitle = "";
+      newSeasonEpisodes = "";
+      await reload();
+      toast("Season added", "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      seasonBusy = false;
+    }
+  }
+
+  async function removeChild(c: ChildItem) {
+    if (removingChildId || !media) return;
+    removingChildId = c.id;
+    try {
+      await api.unlinkChild(mediaId, c.id, c.type === "season" ? "structure" : "collection");
+      await reload();
+      if (c.type !== "season") void loadLibraryCards();
+      toast(c.type === "season" ? "Season removed" : "Removed from collection", "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      removingChildId = null;
+    }
+  }
+
+  // --- notes ----------------------------------------------------------------
+  let noteOpen = $state(false);
+  let noteBusy = $state(false);
+
+  function openNote() {
+    if (!session) {
+      toast("Start this title before adding notes.", "info");
+      return;
+    }
+    noteOpen = true;
+  }
+
+  async function saveNote(text: string) {
+    if (!session) return;
+    noteBusy = true;
+    try {
+      await api.addNote(session.id, text, null);
+      noteOpen = false;
+      toast("Note saved", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      noteBusy = false;
+    }
+  }
+
+  // --- lists ----------------------------------------------------------------
+  let listsOpen = $state(false);
+  let allLists = $state<ListSummary[]>([]);
+  let addingList = $state<string | null>(null);
+
+  async function toggleLists() {
+    listsOpen = !listsOpen;
+    collectionsOpen = false;
+    if (listsOpen) {
+      try {
+        allLists = await api.lists();
+      } catch (e) {
+        toastError(e);
+      }
+    }
+  }
+
+  async function addToList(listId: string) {
+    if (addingList) return;
+    addingList = listId;
+    try {
+      await api.addToList(listId, mediaId);
+      toast("Added to list", "success");
+      listsOpen = false;
+    } catch (e) {
+      toastError(e);
+    } finally {
+      addingList = null;
+    }
+  }
+
+  function eventLabel(ev: EventInfo): string {
+    return eventTitle({ type: ev.type });
+  }
+  function eventTarget(ev: EventInfo): string {
+    return eventDetail({ type: ev.type, value: ev.value, season: ev.season, unit: ev.unit });
+  }
+
+  function openChild(c: ChildItem) {
+    if (c.inLibrary) {
+      push(`/media/${encodeURIComponent(c.id)}`);
+    } else if (session && c.type === "season" && c.season != null) {
+      openThrough(c.season, Math.min(c.position + 1, c.total ?? c.position + 1));
+    }
+  }
+
+  const latestReview = $derived(d?.reviews?.length ? d.reviews[d.reviews.length - 1] : null);
+  const lastActivity = $derived(
+    d && d.events.length > 0 ? d.events[d.events.length - 1].at : null,
+  );
+  const canRewatch = $derived(
+    !!entry && !!session && (session.status === "completed" || session.status === "dropped"),
+  );
+</script>
+
+{#if loading && !d}
+  <div class="muted text-center py-10">Loading…</div>
+{:else if error && !d}
+  <div class="panel p-6 text-center">
+    <p class="text-[var(--danger)] mb-3">{error}</p>
+    <button class="btn-amber" onclick={() => push("/library")}>Back to library</button>
+  </div>
+{:else if d && media}
+  <div class="fade-up">
+    <button type="button" class="crumb" onclick={() => push("/library")}>
+      <Icon name="arrow-left" size={15} /> Library <span class="crumb-sep">›</span> <span class="crumb-cur">{media.title}</span>
+    </button>
+
+    <div class="hero">
+      <div class="hero-poster-wrap">
+        <Poster cover={media.cover} title={media.title} class="w-full aspect-[2/3] rounded-2xl shadow-[0_18px_40px_rgba(0,0,0,0.35)]" />
+      </div>
+      <div class="hero-info">
+        <h1 class="hero-title">{media.title}</h1>
+        <div class="hero-meta">{heroMeta}</div>
+
+        <div class="hero-actions">
+          {#if entry}
+            <div class="status-wrap">
+              <select
+                class="status-select"
+                aria-label="Status"
+                value={entry.status}
+                disabled={busy}
+                onchange={(e) => setStatus(e.currentTarget.value)}
+              >
+                <option value="planned">Planned</option>
+                <option value="active">Active</option>
+                <option value="paused">Paused</option>
+                <option value="dropped">Dropped</option>
+                <option value="completed">Finished</option>
+              </select>
+              <Icon name="chevron-down" size={15} class="absolute right-3 text-[#17110a] pointer-events-none" />
+            </div>
+            {#if session?.rating != null}
+              <div class="rating-pill" title={`${fmtNumber(session.rating)} / 5`}>
+                <Stars value={session.rating} size="0.95rem" label={false} />
+                <span>{fmtNumber(session.rating)}</span>
+              </div>
+            {/if}
+            <button type="button" class="chip" onclick={toggleLists} title="Add to a list">
+              <Icon name="plus" size={15} /> List
+            </button>
+            {#if media.type !== "collection"}
+              <button type="button" class="chip" onclick={toggleCollections} title="Add to a collection">
+                <Icon name="lists" size={15} /> Collection
+              </button>
+            {/if}
+            <button type="button" class="chip" onclick={openEdit} title="Edit title, poster and other details">
+              <Icon name="note" size={15} /> Edit
+            </button>
+            <button type="button" class={entry.favorite ? "chip fav-btn faved" : "chip fav-btn"} onclick={toggleFavorite} disabled={busy}>
+              <Icon name="heart" size={15} /> {entry.favorite ? "Favorited" : "Favorite"}
+            </button>
+            {#if media.type !== "collection"}
+              <button type="button" class="btn-amber log-btn" onclick={doQuickLog} disabled={busy}>{quickLabel}</button>
+            {/if}
+          {:else}
+            <button type="button" class="btn-amber" onclick={addToLibrary} disabled={busy}>
+              <Icon name="plus" size={17} /> {busy ? "Adding…" : "Add to library"}
+            </button>
+            <button type="button" class="chip" onclick={openEdit} title="Edit title, poster and other details">
+              <Icon name="note" size={15} /> Edit
+            </button>
+          {/if}
+        </div>
+
+        {#if listsOpen && entry}
+          <div class="list-picker panel fade-up">
+            {#if allLists.length === 0}
+              <span class="muted text-sm">No lists yet.</span>
+              <button type="button" class="chip" onclick={() => push("/lists")}>Create a list</button>
+            {:else}
+              <span class="muted text-sm">Add to:</span>
+              {#each allLists as l (l.id)}
+                <button type="button" class="chip" disabled={addingList === l.id} onclick={() => addToList(l.id)}>
+                  {l.name}
+                </button>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+
+        {#if collectionsOpen && entry}
+          <div class="collection-picker panel fade-up">
+            <div class="picker-title">Collections</div>
+            {#if collectionLinks.length === 0}
+              <span class="muted text-sm">No collections yet — name one below to create it with this title inside.</span>
+            {:else}
+              <div class="picker-chips">
+                {#each collectionLinks as link (link.id)}
+                  <button
+                    type="button"
+                    class={link.contains ? "chip collection-chip active" : "chip collection-chip"}
+                    disabled={collectionBusy === link.id}
+                    onclick={() => toggleCollection(link)}
+                    title={link.contains ? "Click to remove from this collection" : "Click to add to this collection"}
+                  >
+                    {#if link.contains}<Icon name="check" size={14} />{/if}
+                    {link.name}
+                    <span class="cc-count">{link.done}/{link.total}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            <form class="new-collection" onsubmit={(e) => { e.preventDefault(); createCollection(); }}>
+              <input
+                class="input-dark"
+                type="text"
+                bind:value={newCollectionName}
+                placeholder="New collection name…"
+                autocomplete="off"
+                aria-label="New collection name"
+              />
+              <button type="submit" class="btn-amber" disabled={newCollectionBusy || !newCollectionName.trim()}>
+                {newCollectionBusy ? "Creating…" : "Create with this title"}
+              </button>
+            </form>
+          </div>
+        {/if}
+
+        {#if progress && entry && !(media.type === "collection" && (progress.total ?? 0) === 0)}
+          <div class="progress-block">
+            <div class="progress-line">
+              <span>{heroProgressTitle}</span>
+              {#if progress.nextLabel}
+                <span class="next-up">Next up: {progress.nextLabel}</span>
+              {/if}
+            </div>
+            <ProgressBar percent={progress.percent} height={7} />
+            {#if seasons.length > 0}
+              <div class="seg-bar" aria-hidden="true">
+                {#each seasons as s (s.season)}
+                  <div class="seg" style:flex-grow={s.total && s.total > 0 ? s.total : 1}>
+                    <div
+                      class={s.current ? "seg-fill current" : "seg-fill"}
+                      style:width={`${s.total && s.total > 0 ? Math.min(100, (s.watched / s.total) * 100) : 0}%`}
+                    ></div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    {#if entry}
+      <div class="tabs">
+        <button type="button" class={tab === "about" ? "tab-pill active" : "tab-pill"} onclick={() => (tab = "about")}>About</button>
+        <button type="button" class={tab === "journey" ? "tab-pill active" : "tab-pill"} onclick={() => (tab = "journey")}>My journey</button>
+        <button type="button" class={tab === "review" ? "tab-pill active" : "tab-pill"} onclick={() => (tab = "review")}>
+          Review{d.reviews.length > 0 ? ` (${d.reviews.length})` : ""}
+        </button>
+        {#if showChildrenTab}
+          <button type="button" class={tab === "children" ? "tab-pill active" : "tab-pill"} onclick={() => (tab = "children")}>
+            Children
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if tab === "about" || !entry}
+      <div class="about-grid fade-up">
+        <div class="panel about-main">
+          <h2 class="panel-title">About</h2>
+          {#if media.overview}
+            <p class="overview">{media.overview}</p>
+          {:else}
+            <p class="muted text-sm">No description available yet.</p>
+          {/if}
+          {#if media.genres.length > 0}
+            <div class="genre-row">
+              {#each media.genres as g}
+                <span class="genre-chip">{g}</span>
+              {/each}
+            </div>
+          {/if}
+          {#if entry}
+            <div class="entry-facts">
+              <div class="fact">
+                <span class="fact-label">Added</span>
+                <span class="fact-value">{fmtDate(entry.addedAt)}</span>
+              </div>
+              <div class="fact">
+                <span class="fact-label">Status</span>
+                <span class="fact-value">{statusLabel(entry.status)}</span>
+              </div>
+              {#if media.externalRating != null}
+                <div class="fact">
+                  <span class="fact-label">Community score</span>
+                  <span class="fact-value">{fmtNumber(media.externalRating)}</span>
+                </div>
+              {/if}
+            </div>
+            <div class="remove-zone">
+              {#if confirmRemove}
+                <span class="muted text-sm">Remove “{media.title}” and its history from your library?</span>
+                <button type="button" class="btn-ghost danger" onclick={removeFromLibrary} disabled={busy}>Remove</button>
+                <button type="button" class="btn-ghost" onclick={() => (confirmRemove = false)}>Cancel</button>
+              {:else}
+                <button type="button" class="text-btn danger-text" onclick={() => (confirmRemove = true)}>
+                  <Icon name="trash" size={15} /> Remove from library
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+
+        <div class="about-side">
+          {#if media.extra.length > 0}
+            <div class="panel side-card">
+              <h3 class="side-title">Details</h3>
+              <div class="facts-list">
+                {#each media.extra as f}
+                  <div class="fact">
+                    <span class="fact-label">{f.label}</span>
+                    <span class="fact-value">{f.value}</span>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+          <div class="panel side-card">
+            <h3 class="side-title">Source</h3>
+            <p class="muted text-sm source-note">{sourceNote(media.source)}</p>
+            {#if media.edited}
+              <p class="edited-note">Locally edited — the original imported data can be restored from Edit.</p>
+            {/if}
+          </div>
+        </div>
+      </div>
+    {:else if tab === "journey"}
+      <div class="journey-grid fade-up">
+        <div class="panel tl-panel">
+          <div class="tl-head">
+            <h2 class="panel-title" style="margin:0">Timeline</h2>
+            {#if session}
+              <span class="muted text-xs">Run {session.number} of {d.sessionsCount}</span>
+            {/if}
+          </div>
+
+          {#if !session && media.type === "collection"}
+            <div class="no-session">
+              <p class="muted text-sm">
+                This is a collection. Its status and progress are rolled up from the items inside it — open the
+                Children tab to add or remove items.
+              </p>
+              <div class="flex gap-2 flex-wrap mt-3">
+                <button type="button" class="btn-amber" onclick={() => (tab = "children")}>Manage items</button>
+              </div>
+            </div>
+          {:else if !session}
+            <div class="no-session">
+              <p class="muted text-sm">You haven’t started this yet.</p>
+              <div class="flex gap-2 flex-wrap mt-3">
+                <button type="button" class="btn-amber" onclick={() => setStatus("active")} disabled={busy}>Start</button>
+                <button type="button" class="btn-ghost" onclick={() => setStatus("completed")} disabled={busy}>Mark finished</button>
+              </div>
+            </div>
+          {:else if d.events.length === 0}
+            <p class="muted text-sm py-3">No events logged for this run yet.</p>
+          {:else}
+            <div class="timeline">
+              {#each d.events as ev (ev.id)}
+                <div class="tl-row">
+                  <div class="tl-date">{fmtDate(ev.at, { month: "short", day: "numeric" })}</div>
+                  <div class="tl-rail"><span class={ev.type === "finished" || ev.type === "progress" ? "tl-dot hl" : "tl-dot"}></span></div>
+                  <div class="tl-body">
+                    <div class="tl-line">
+                      <span class="tl-event">{eventLabel(ev)}</span>
+                      {#if eventTarget(ev)}
+                        <span class="tl-target">{eventTarget(ev)}</span>
+                      {/if}
+                      {#if ev.type === "finished"}
+                        <span class="tl-check">✓</span>
+                      {/if}
+                    </div>
+                    {#if ev.note}
+                      <p class="tl-note">{ev.note}</p>
+                    {/if}
+                    <div class="tl-time">{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          {#if session && session.status !== "completed"}
+            <div class="tl-actions">
+              <button type="button" class="btn-amber" onclick={doQuickLog} disabled={busy}>{quickLabel}</button>
+              <button type="button" class="btn-ghost" onclick={openNote} disabled={busy}>+ Note</button>
+              <button type="button" class="btn-ghost" onclick={() => openThrough()} disabled={busy}>Watched through…</button>
+              {#if seasons.length > 0 && currentSeason && currentSeason.total}
+                <button type="button" class="btn-ghost" onclick={() => finishSeason(currentSeason)} disabled={busy}>
+                  Finish season {currentSeason.season}
+                </button>
+              {/if}
+            </div>
+          {:else if session && session.status === "completed"}
+            <div class="tl-actions">
+              <button type="button" class="btn-ghost" onclick={openNote}>+ Note</button>
+              {#if canRewatch}
+                <button type="button" class="btn-amber" onclick={rewatch} disabled={busy}>↻ Rewatch</button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+
+        <div class="journey-side">
+          <div class="panel side-card">
+            <div class="side-head">
+              <h3 class="side-title" style="margin:0">My review</h3>
+              {#if latestReview?.rating != null}
+                <Stars value={latestReview.rating} size="1rem" label={false} />
+              {/if}
+            </div>
+            {#if latestReview?.review}
+              <button type="button" class={latestReview.spoiler && !revealed[latestReview.sessionId] ? "review-text text-btn" : "review-text text-btn"} onclick={() => latestReview.spoiler && (revealed = { ...revealed, [latestReview.sessionId]: !revealed[latestReview.sessionId] })}>
+                {latestReview.review}
+              </button>
+              <div class="review-foot">
+                <span>{latestReview.reviewedAt ? fmtDate(latestReview.reviewedAt) : "Reviewed"}</span>
+                {#if latestReview.spoiler}<span>· spoilers {revealed[latestReview.sessionId] ? "shown" : "hidden"}</span>{/if}
+                {#if d.reviews.length > 1}
+                  <button type="button" class="link-btn" onclick={() => (tab = "review")}>history ({d.reviews.length})</button>
+                {/if}
+              </div>
+            {:else}
+              <p class="muted text-sm mt-2">No review yet.</p>
+              <button type="button" class="btn-ghost mt-3" onclick={() => (tab = "review")}>
+                <Icon name="note" size={15} /> {session ? "Write a review" : "Review"}
+              </button>
+            {/if}
+          </div>
+
+          <div class="panel side-card">
+            <h3 class="side-title">Dates</h3>
+            <div class="kv"><span class="muted">Started</span><span>{session?.startedAt ? fmtDate(session.startedAt) : "—"}</span></div>
+            <div class="kv"><span class="muted">Last activity</span><span>{lastActivity ? fmtDate(lastActivity) : "—"}</span></div>
+            <div class="kv">
+              <span class="muted">Sessions</span>
+              <span class="flex items-center gap-2">
+                {d.sessionsCount}
+                {#if canRewatch}
+                  <button type="button" class="link-btn inline" onclick={rewatch} disabled={busy}>Rewatch ↻</button>
+                {/if}
+              </span>
+            </div>
+          </div>
+
+          {#if seasons.length > 0}
+            <div class="panel side-card">
+              <h3 class="side-title">Seasons</h3>
+              <div class="season-list">
+                {#each seasons as s (s.season)}
+                  <button type="button" class={s.current ? "season-link cur" : "season-link"} onclick={() => openThrough(s.season)}>
+                    {#if s.done}
+                      S{s.season} ✓
+                    {:else if s.current}
+                      S{s.season} ▸ E{s.position}/{s.total ?? "?"}
+                    {:else}
+                      S{s.season}
+                    {/if}
+                  </button>
+                {/each}
+              </div>
+              {#if progress?.nextLabel}
+                <div class="next-line">Next up: <strong>{progress.nextLabel}</strong></div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      </div>
+    {:else if tab === "review"}
+      <div class="review-grid fade-up">
+        <div class="panel review-editor">
+          {#if session}
+            <div class="flex items-center justify-between gap-3 flex-wrap">
+              <h2 class="panel-title" style="margin:0">Your review</h2>
+              <span class="muted text-sm">
+                Run {session.number}{session.status === "completed" ? ` · finished ${session.endedAt ? fmtDate(session.endedAt) : ""}` : ""}
+              </span>
+            </div>
+            <div class="rate-row">
+              <span class="muted text-sm">Rating</span>
+              <Stars value={rating} editable size="1.7rem" onchange={(v) => (rating = v)} />
+              {#if rating == null}<span class="muted text-xs">tap a star (left half = half star)</span>{/if}
+            </div>
+            <textarea
+              class="input-dark review-area"
+              rows="7"
+              bind:value={reviewText}
+              placeholder="What did you think? Quotes, thoughts, where it landed…"
+            ></textarea>
+            <div class="review-foot-row">
+              <label class="spoiler-check">
+                <input type="checkbox" bind:checked={spoiler} />
+                <span>Contains spoilers</span>
+              </label>
+              <button type="button" class="btn-amber" onclick={saveReview} disabled={busy}>
+                {busy ? "Saving…" : "Save review"}
+              </button>
+            </div>
+          {:else}
+            <h2 class="panel-title">Your review</h2>
+            {#if media.type === "collection"}
+              <p class="muted text-sm">Reviews and ratings live on the individual items in this collection.</p>
+            {:else}
+              <p class="muted text-sm">Start this title to rate it and write a review.</p>
+              {#if entry}
+                <button type="button" class="btn-amber mt-3" onclick={() => setStatus("active")} disabled={busy}>Start</button>
+              {/if}
+            {/if}
+          {/if}
+        </div>
+
+        <div class="history">
+          {#if d.sessionsCount > 1 || d.reviews.length > 0}
+            <div class="panel side-card">
+              <h3 class="side-title">Review history</h3>
+              {#if d.reviews.length === 0}
+                <p class="muted text-sm">Past runs don’t have reviews yet.</p>
+              {/if}
+              {#each [...d.reviews].reverse() as r (r.sessionId)}
+                <div class="history-item">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-sm">Run {r.number}{r.number > 1 ? " · rewatch" : ""}</span>
+                    <Stars value={r.rating} size="0.85rem" label={false} />
+                  </div>
+                  {#if r.review}
+                    <button
+                      type="button"
+                      class={r.spoiler && !revealed[r.sessionId] ? "history-text text-btn" : "history-text text-btn"}
+                      onclick={() => r.spoiler && (revealed = { ...revealed, [r.sessionId]: !revealed[r.sessionId] })}
+                    >
+                      {r.review}
+                    </button>
+                    {#if r.spoiler && !revealed[r.sessionId]}
+                      <button type="button" class="link-btn" onclick={() => (revealed = { ...revealed, [r.sessionId]: true })}>
+                        Spoiler — reveal
+                      </button>
+                    {/if}
+                  {/if}
+                  <div class="muted text-xs mt-1">
+                    {r.finishedAt ? `Finished ${fmtDate(r.finishedAt)}` : r.reviewedAt ? fmtDate(r.reviewedAt) : ""}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </div>
+    {:else if tab === "children"}
+      <div class="children-tab fade-up">
+        {#if isCollection && entry}
+          <div class="panel manage-panel">
+            <div class="manage-head">
+              <h3 class="side-title" style="margin:0">Collection items</h3>
+              <span class="muted text-xs">{d.children.length} item{d.children.length === 1 ? "" : "s"}</span>
+            </div>
+            <div class="manage-row">
+              <select class="input-dark" bind:value={addChildId} aria-label="Add an existing title from your library">
+                <option value="">Add an existing title from your library…</option>
+                {#each availableChildren as c (c.id)}
+                  <option value={c.id}>{c.title} ({kindLabel(c.type)})</option>
+                {/each}
+              </select>
+              <button type="button" class="btn-amber" disabled={!addChildId || childBusy} onclick={addExistingChild}>
+                Add
+              </button>
+            </div>
+            <form class="manage-row" onsubmit={(e) => { e.preventDefault(); createNewChild(); }}>
+              <input
+                class="input-dark"
+                type="text"
+                bind:value={newChildTitle}
+                placeholder="…or create a new child title and add it"
+                autocomplete="off"
+                aria-label="New child title"
+              />
+              <select class="input-dark narrow-select" bind:value={newChildKind} aria-label="New child type">
+                {#each ["movie", "tv", "anime", "manga", "book", "game", "comic"] as k}
+                  <option value={k}>{kindLabel(k)}</option>
+                {/each}
+              </select>
+              <button type="submit" class="btn-ghost" disabled={!newChildTitle.trim() || childBusy}>
+                Create &amp; add
+              </button>
+            </form>
+            <p class="manage-hint">
+              Collection status and progress are rolled up from these items. Remove an item to unlink it — it stays in
+              your library.
+            </p>
+          </div>
+        {/if}
+
+        {#if canAddSeasons && entry}
+          <div class="panel manage-panel">
+            <div class="manage-head">
+              <h3 class="side-title" style="margin:0">Seasons</h3>
+              <span class="muted text-xs">{seasons.length} season{seasons.length === 1 ? "" : "s"}</span>
+            </div>
+            <form class="manage-row" onsubmit={(e) => { e.preventDefault(); addCustomSeason(); }}>
+              <input
+                class="input-dark season-num"
+                type="text"
+                inputmode="numeric"
+                bind:value={newSeasonNumber}
+                placeholder="No. (auto)"
+                aria-label="Season number"
+              />
+              <input
+                class="input-dark"
+                type="text"
+                bind:value={newSeasonTitle}
+                placeholder="Season title (default: Season N)"
+                autocomplete="off"
+                aria-label="Season title"
+              />
+              <input
+                class="input-dark season-eps"
+                type="text"
+                inputmode="numeric"
+                bind:value={newSeasonEpisodes}
+                placeholder="Episodes"
+                aria-label="Episodes"
+              />
+              <button type="submit" class="btn-amber" disabled={seasonBusy}>
+                {seasonBusy ? "Adding…" : "Add season"}
+              </button>
+            </form>
+            <p class="manage-hint">
+              Locally added seasons can be tracked like imported ones (season pointer, finish season, watched
+              through). Set a season number to insert out of order; leave it blank to append.
+            </p>
+          </div>
+        {/if}
+
+        {#if d.children.length === 0}
+          <div class="panel empty-children">
+            <p class="font-semibold">{isCollection ? "This collection is empty" : "No seasons yet"}</p>
+            <p class="muted text-sm mt-1">
+              {isCollection
+                ? "Add an existing title from your library above, or create a new one."
+                : "Add a season above to start building this show."}
+            </p>
+          </div>
+        {:else}
+          <div class="children-grid">
+            {#each d.children as c (c.id)}
+              <div class={c.done ? "child-card dimmed" : "child-card"}>
+                <button type="button" class="child-poster-btn" onclick={() => openChild(c)} aria-label={c.title}>
+                  <Poster cover={c.cover} title={c.title} class="rounded-2xl w-full aspect-[2/3]" />
+                  {#if c.done}
+                    <span class="done-badge"><Icon name="check" size={14} /> Watched</span>
+                  {:else if c.current}
+                    <span class="next-badge">Next up</span>
+                  {/if}
+                </button>
+                <div class="child-title">{c.title}</div>
+                <div class="child-meta">
+                  {#if c.total != null && c.type !== "movie"}
+                    {c.type === "season" ? `E ${c.position}/${c.total}` : `${c.watched}/${c.total}`}
+                  {:else}
+                    {kindLabel(c.type)}
+                  {/if}
+                  {#if c.inLibrary && c.done} · Finished{/if}
+                  {#if c.type === "season" && c.source === "custom"} · Local{/if}
+                </div>
+                {#if c.total != null}
+                  <ProgressBar percent={c.total > 0 ? (c.position / c.total) * 100 : 0} height={5} class="mt-1.5" />
+                {/if}
+                <div class="child-actions">
+                  {#if c.type === "season" && c.season != null && session && session.status !== "completed" && !c.done}
+                    <button type="button" class="mini-btn" onclick={() => openThrough(c.season!, Math.min(c.position + 1, c.total ?? c.position + 1))}>
+                      Watched through…
+                    </button>
+                    {#if c.current && c.total}
+                      <button type="button" class="mini-btn amber" onclick={() => finishSeason(seasons.find((s) => s.season === c.season)!)}>
+                        Finish season
+                      </button>
+                    {/if}
+                  {/if}
+                  {#if entry && (c.type !== "season" || c.source === "custom")}
+                    <button
+                      type="button"
+                      class="mini-btn danger"
+                      disabled={removingChildId === c.id}
+                      onclick={() => removeChild(c)}
+                      title={c.type === "season" ? "Remove this local season" : "Remove from this collection"}
+                    >
+                      {removingChildId === c.id ? "Removing…" : c.type === "season" ? "Remove season" : "Remove"}
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/if}
+
+<NoteDialog
+  open={noteOpen}
+  title={media ? `Note on ${media.title}` : "Add note"}
+  placeholder="A thought, a quote, where you left off…"
+  busy={noteBusy}
+  onsave={saveNote}
+  onclose={() => (noteOpen = false)}
+/>
+
+{#if throughOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (throughOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") throughOpen = false; }}>
+    <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Watched through…</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (throughOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">Sets your progress pointer to here. Everything before it counts as done.</p>
+
+      {#if seasons.length > 0}
+        <div class="dialog-label">Season</div>
+        <div class="season-picker">
+          {#each seasons as s (s.season)}
+            <button type="button" class={tSeason === s.season ? "chip active" : "chip"} onclick={() => {
+              tSeason = s.season;
+              const target = seasons.find((x) => x.season === s.season);
+              tValue = target ? Math.min(target.position + 1, target.total ?? 1) : 1;
+            }}>
+              S{s.season}
+            </button>
+          {/each}
+        </div>
+        <div class="dialog-label">
+          Episode {throughSeasonInfo?.total ? `(of ${throughSeasonInfo.total})` : ""}
+        </div>
+        <input class="input-dark" type="number" min="0" max={throughSeasonInfo?.total ?? undefined} bind:value={tValue} />
+        {#if throughSeasonInfo?.total}
+          <button type="button" class="btn-ghost mt-2 full" onclick={() => (tValue = throughSeasonInfo!.total!)}>
+            Finish season {tSeason} ({throughSeasonInfo.total} episodes)
+          </button>
+        {/if}
+      {:else}
+        <div class="dialog-label">Progress ({media?.unit ?? "units"}){media?.total ? ` of ${media.total}` : ""}</div>
+        <input class="input-dark" type="number" min="0" max={media?.total ?? undefined} bind:value={tValue} />
+      {/if}
+
+      <div class="dialog-foot">
+        <button type="button" class="btn-ghost" onclick={() => (throughOpen = false)}>Cancel</button>
+        <button type="button" class="btn-amber" onclick={saveThrough} disabled={tBusy}>
+          {tBusy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if editOpen && media}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (editOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") editOpen = false; }}>
+    <div class="dialog edit-dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Edit details</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (editOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">
+        Fix anything the imported metadata got wrong ({kindLabel(media.type)}). Changes stay local to this device.
+      </p>
+
+      <div class="edit-grid">
+        <div class="edit-preview">
+          <Poster cover={eCover.trim() || null} title={eTitle.trim() || media.title} class="w-full aspect-[2/3] rounded-2xl" />
+          <span class="edit-preview-label">Poster preview</span>
+        </div>
+        <div class="edit-fields">
+          <label class="field edit-span">
+            <span>Title *</span>
+            <input class="input-dark" type="text" bind:value={eTitle} autocomplete="off" placeholder="Title" />
+          </label>
+          <label class="field">
+            <span>Year</span>
+            <input class="input-dark" type="text" inputmode="numeric" bind:value={eYear} placeholder="e.g. 2024" />
+          </label>
+          <label class="field">
+            <span>Total</span>
+            <input class="input-dark" type="text" inputmode="numeric" bind:value={eTotal} placeholder="optional" />
+          </label>
+          <label class="field">
+            <span>Unit</span>
+            <input class="input-dark" type="text" bind:value={eUnit} placeholder="ep, pg, ch, h, min" />
+          </label>
+          <label class="field">
+            <span>Cover URL</span>
+            <input class="input-dark" type="text" bind:value={eCover} placeholder="https://…" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field edit-span">
+            <span>Genres <em>(comma separated)</em></span>
+            <input class="input-dark" type="text" bind:value={eGenres} placeholder="Drama, Fantasy" autocomplete="off" />
+          </label>
+          <label class="field edit-span">
+            <span>Overview</span>
+            <textarea class="input-dark" rows="4" bind:value={eOverview} placeholder="Description shown on the About tab"></textarea>
+          </label>
+        </div>
+      </div>
+
+      <div class="dialog-foot edit-foot">
+        {#if media.edited && media.source !== "custom"}
+          <button type="button" class="btn-ghost reset-btn" onclick={resetMetadata} disabled={resetBusy || editBusy}>
+            {resetBusy ? "Restoring…" : "Reset to imported data"}
+          </button>
+        {/if}
+        <div class="edit-foot-actions">
+          <button type="button" class="btn-ghost" onclick={() => (editOpen = false)}>Cancel</button>
+          <button type="button" class="btn-amber" onclick={saveEdit} disabled={editBusy || !eTitle.trim()}>
+            {editBusy ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .crumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: transparent;
+    border: 0;
+    color: var(--muted);
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 0.2rem 0;
+    max-width: 100%;
+  }
+  .crumb:hover {
+    color: var(--text);
+  }
+  .crumb-sep {
+    color: var(--dim);
+  }
+  .crumb-cur {
+    color: var(--accent-soft);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hero {
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+    margin-top: 0.9rem;
+  }
+  @media (min-width: 700px) {
+    .hero {
+      flex-direction: row;
+      gap: 1.8rem;
+      align-items: flex-start;
+    }
+  }
+  .hero-poster-wrap {
+    flex-shrink: 0;
+    width: 132px;
+  }
+  @media (min-width: 700px) {
+    .hero-poster-wrap {
+      width: 220px;
+    }
+  }
+  @media (min-width: 1100px) {
+    .hero-poster-wrap {
+      width: 250px;
+    }
+  }
+  .hero-info {
+    flex: 1;
+    min-width: 0;
+    padding-top: 0.15rem;
+  }
+  .hero-title {
+    font-size: clamp(25px, 4vw, 40px);
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.08;
+    margin: 0 0 0.55rem;
+  }
+  .hero-meta {
+    color: var(--muted);
+    font-size: 14.5px;
+    line-height: 1.45;
+  }
+  .hero-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+  .status-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .status-select {
+    appearance: none;
+    background: var(--accent);
+    color: #17110a;
+    font-weight: 700;
+    font-size: 14px;
+    border: 0;
+    border-radius: 13px;
+    padding: 0.62rem 2.1rem 0.62rem 1rem;
+    cursor: pointer;
+    outline: none;
+  }
+  .rating-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: var(--chip);
+    border-radius: 13px;
+    padding: 0.55rem 0.8rem;
+    font-size: 13.5px;
+    font-weight: 650;
+    color: #e4e8ee;
+  }
+  .fav-btn.faved {
+    color: var(--accent);
+    background: rgba(245, 165, 36, 0.13);
+  }
+  .log-btn {
+    padding: 0.62rem 1rem;
+    font-size: 14px;
+  }
+  .list-picker {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    padding: 0.6rem 0.7rem;
+    margin-top: 0.65rem;
+    background: var(--panel-2);
+  }
+  .progress-block {
+    margin-top: 1.15rem;
+    max-width: 720px;
+  }
+  .progress-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    font-size: 13.5px;
+    color: #cfd5de;
+    margin-bottom: 0.45rem;
+  }
+  .next-up {
+    color: var(--accent-soft);
+    font-weight: 600;
+  }
+  .seg-bar {
+    display: flex;
+    gap: 4px;
+    margin-top: 0.45rem;
+  }
+  .seg {
+    height: 6px;
+    background: #2a303a;
+    border-radius: 3px;
+    overflow: hidden;
+    flex-basis: 0;
+    min-width: 6px;
+  }
+  .seg-fill {
+    height: 100%;
+    background: var(--teal);
+    border-radius: 3px;
+  }
+  .seg-fill.current {
+    background: var(--accent);
+  }
+  .tabs {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-top: 1.4rem;
+  }
+  .panel-title {
+    font-size: 18px;
+    font-weight: 750;
+    letter-spacing: -0.01em;
+    margin: 0 0 0.8rem;
+  }
+  .side-title {
+    font-size: 16px;
+    font-weight: 700;
+    margin: 0 0 0.65rem;
+  }
+  .about-grid,
+  .journey-grid,
+  .review-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.9rem;
+    margin-top: 1.1rem;
+    align-items: start;
+  }
+  @media (min-width: 960px) {
+    .about-grid {
+      grid-template-columns: 1.6fr 1fr;
+    }
+    .journey-grid {
+      grid-template-columns: 1.55fr 1fr;
+    }
+    .review-grid {
+      grid-template-columns: 1.5fr 1fr;
+    }
+  }
+  .about-main {
+    padding: 1.2rem 1.25rem;
+  }
+  .overview {
+    color: #d2d8e1;
+    font-size: 15px;
+    line-height: 1.65;
+    margin: 0 0 1rem;
+    white-space: pre-wrap;
+    max-width: 72ch;
+  }
+  .genre-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 1rem;
+  }
+  .genre-chip {
+    background: var(--chip);
+    color: #d5dae2;
+    font-size: 12.5px;
+    border-radius: 999px;
+    padding: 0.25rem 0.7rem;
+  }
+  .entry-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1.4rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding-top: 0.9rem;
+  }
+  .fact {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+  .fact-label {
+    font-size: 11.5px;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 650;
+  }
+  .fact-value {
+    font-size: 14px;
+    color: #e4e8ee;
+  }
+  .remove-zone {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin-top: 1.2rem;
+  }
+  .text-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: transparent;
+    border: 0;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0.25rem 0;
+  }
+  .danger-text {
+    color: #e58a8a;
+  }
+  .danger-text:hover {
+    color: var(--danger);
+  }
+  .btn-ghost.danger {
+    background: var(--danger);
+    color: #2b0b0b;
+    font-weight: 700;
+  }
+  .about-side,
+  .journey-side,
+  .history {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+  .side-card {
+    padding: 1.1rem 1.15rem;
+  }
+  .facts-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+  }
+  .source-note {
+    margin: 0;
+    line-height: 1.5;
+  }
+  .tl-panel {
+    padding: 1.1rem 1.2rem 1.2rem;
+  }
+  .tl-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.9rem;
+  }
+  .timeline {
+    display: flex;
+    flex-direction: column;
+  }
+  .tl-row {
+    display: grid;
+    grid-template-columns: 52px 18px 1fr;
+    gap: 0.45rem;
+    padding-bottom: 1.05rem;
+  }
+  .tl-row:last-child {
+    padding-bottom: 0.2rem;
+  }
+  .tl-date {
+    font-size: 13px;
+    font-weight: 650;
+    color: #dfe3ea;
+    padding-top: 0.05rem;
+    white-space: nowrap;
+  }
+  .tl-rail {
+    position: relative;
+    display: flex;
+    justify-content: center;
+  }
+  .tl-rail::before {
+    content: "";
+    position: absolute;
+    top: 0.55rem;
+    bottom: -1.1rem;
+    width: 2px;
+    background: #2a303a;
+  }
+  .tl-row:last-child .tl-rail::before {
+    display: none;
+  }
+  .tl-dot {
+    position: relative;
+    z-index: 1;
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    background: #59616f;
+    margin-top: 0.3rem;
+    box-shadow: 0 0 0 3px var(--panel);
+  }
+  .tl-dot.hl {
+    background: var(--accent);
+  }
+  .tl-body {
+    min-width: 0;
+    padding-bottom: 0.2rem;
+  }
+  .tl-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+  .tl-event {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .tl-target {
+    font-size: 12.5px;
+    font-weight: 600;
+    background: var(--chip);
+    color: #d5dae2;
+    border-radius: 8px;
+    padding: 0.12rem 0.45rem;
+  }
+  .tl-check {
+    color: var(--teal);
+    font-weight: 700;
+  }
+  .tl-note {
+    color: #cfd5de;
+    font-size: 13.5px;
+    line-height: 1.5;
+    margin: 0.35rem 0 0;
+    white-space: pre-wrap;
+  }
+  .tl-time {
+    color: var(--dim);
+    font-size: 11.5px;
+    margin-top: 0.25rem;
+  }
+  .tl-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 1.1rem;
+    padding-top: 1rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .tl-actions .btn-amber,
+  .tl-actions .btn-ghost {
+    padding: 0.55rem 0.9rem;
+    font-size: 13.5px;
+  }
+  .no-session {
+    padding: 0.4rem 0 0.2rem;
+  }
+  .side-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.65rem;
+  }
+  .review-text {
+    color: #d2d8e1;
+    font-size: 14px;
+    line-height: 1.6;
+    margin: 0;
+    white-space: pre-wrap;
+  }
+  .review-text {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font-family: inherit;
+  }
+  .text-btn {
+    cursor: default;
+  }
+  .review-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+    color: var(--dim);
+    font-size: 12px;
+    margin-top: 0.65rem;
+  }
+  .link-btn {
+    background: transparent;
+    border: 0;
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 0;
+  }
+  .link-btn:hover {
+    text-decoration: underline;
+  }
+  .link-btn.inline {
+    font-size: 12.5px;
+  }
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    font-size: 13.5px;
+    padding: 0.28rem 0;
+  }
+  .season-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.75rem;
+    font-size: 13.5px;
+  }
+  .season-link {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: #cfd5de;
+    font-weight: 550;
+    font-size: 13.5px;
+  }
+  .season-link:hover {
+    color: var(--text);
+  }
+  .season-link.cur {
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .next-line {
+    font-size: 13px;
+    color: var(--muted);
+    margin-top: 0.7rem;
+  }
+  .next-line strong {
+    color: var(--accent-soft);
+  }
+  .review-editor {
+    padding: 1.2rem 1.25rem;
+  }
+  .rate-row {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    flex-wrap: wrap;
+    margin: 1rem 0 0.85rem;
+  }
+  .review-area {
+    resize: vertical;
+    line-height: 1.6;
+    font-size: 14.5px;
+    min-height: 150px;
+  }
+  .review-foot-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.9rem;
+    flex-wrap: wrap;
+    margin-top: 0.85rem;
+  }
+  .spoiler-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 13.5px;
+    color: #cfd5de;
+    cursor: pointer;
+  }
+  .spoiler-check input {
+    accent-color: var(--accent);
+    width: 16px;
+    height: 16px;
+  }
+  .history-item {
+    padding: 0.8rem 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .history-item:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .history-text {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font-family: inherit;
+    color: #cfd5de;
+    font-size: 13.5px;
+    line-height: 1.55;
+    margin: 0.45rem 0 0;
+    white-space: pre-wrap;
+  }
+  .children-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.2rem 0.9rem;
+    margin-top: 1.1rem;
+  }
+  @media (min-width: 640px) {
+    .children-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1100px) {
+    .children-grid {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+  .child-card {
+    min-width: 0;
+  }
+  .child-card.dimmed .child-poster-btn :global(.poster) {
+    opacity: 0.45;
+  }
+  .child-poster-btn {
+    position: relative;
+    display: block;
+    width: 100%;
+    background: transparent;
+    border: 0;
+    padding: 0;
+  }
+  .done-badge,
+  .next-badge {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 999px;
+    padding: 0.18rem 0.5rem;
+    backdrop-filter: blur(6px);
+  }
+  .done-badge {
+    background: rgba(15, 17, 21, 0.78);
+    color: #6fd3bf;
+  }
+  .next-badge {
+    background: var(--accent);
+    color: #17110a;
+  }
+  .child-title {
+    margin-top: 0.55rem;
+    font-size: 14px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .child-meta {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-top: 0.15rem;
+  }
+  .child-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.55rem;
+  }
+  .mini-btn {
+    background: var(--chip);
+    color: #dfe3ea;
+    border: 0;
+    border-radius: 9px;
+    padding: 0.32rem 0.55rem;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .mini-btn:hover {
+    background: var(--chip-hover);
+  }
+  .mini-btn.amber {
+    background: var(--accent);
+    color: #17110a;
+    font-weight: 700;
+  }
+  /* dialogs */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(6, 8, 11, 0.66);
+    backdrop-filter: blur(3px);
+    display: grid;
+    place-items: center;
+    padding: 1rem;
+  }
+  .dialog {
+    width: min(440px, 100%);
+    background: var(--panel);
+    padding: 1.1rem;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  }
+  .dialog-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.4rem;
+  }
+  .dialog h3 {
+    font-size: 17px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .icon-btn {
+    background: transparent;
+    border: 0;
+    color: var(--muted);
+    padding: 0.25rem;
+    border-radius: 8px;
+  }
+  .icon-btn:hover {
+    color: var(--text);
+    background: var(--chip);
+  }
+  .dialog-desc {
+    margin: 0 0 0.9rem;
+    line-height: 1.45;
+  }
+  .dialog-label {
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin: 0.8rem 0 0.4rem;
+  }
+  .season-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .dialog .input-dark {
+    font-size: 15px;
+  }
+  .full {
+    width: 100%;
+  }
+  .dialog-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+
+  /* edit metadata dialog */
+  .edit-dialog {
+    width: min(680px, 100%);
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+  }
+  .edit-grid {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+  }
+  .edit-preview {
+    min-width: 0;
+  }
+  .edit-preview-label {
+    display: block;
+    text-align: center;
+    color: var(--dim);
+    font-size: 11.5px;
+    margin-top: 0.45rem;
+  }
+  .edit-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 0.75rem;
+    min-width: 0;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 12.5px;
+    color: var(--muted);
+    font-weight: 600;
+    min-width: 0;
+  }
+  .field em {
+    font-style: normal;
+    font-weight: 400;
+    color: var(--dim);
+  }
+  .field .input-dark {
+    font-size: 14px;
+    padding: 0.55rem 0.7rem;
+  }
+  .field textarea.input-dark {
+    resize: vertical;
+    line-height: 1.5;
+  }
+  .edit-span {
+    grid-column: 1 / -1;
+  }
+  .edit-foot {
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .edit-foot-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-left: auto;
+  }
+  .reset-btn {
+    color: #e8bd85;
+  }
+  .edited-note {
+    color: #e8bd85;
+    font-size: 12.5px;
+    line-height: 1.45;
+    margin: 0.65rem 0 0;
+  }
+  @media (max-width: 560px) {
+    .edit-grid {
+      grid-template-columns: 1fr;
+    }
+    .edit-preview {
+      width: 104px;
+      margin: 0 auto;
+    }
+    .edit-fields {
+      grid-template-columns: 1fr;
+    }
+    .edit-foot-actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+  }
+
+  /* collections picker & children management */
+  .collection-picker {
+    margin-top: 0.65rem;
+    padding: 0.75rem 0.8rem;
+    background: var(--panel-2);
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    max-width: 760px;
+  }
+  .picker-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .picker-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .collection-chip .cc-count {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .collection-chip.active .cc-count {
+    color: rgba(23, 17, 10, 0.72);
+  }
+  .new-collection {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .new-collection .input-dark {
+    flex: 1;
+    min-width: 180px;
+    font-size: 14px;
+    padding: 0.55rem 0.75rem;
+    background: var(--panel);
+  }
+  .new-collection .btn-amber {
+    padding: 0.55rem 0.9rem;
+    font-size: 13.5px;
+  }
+  .children-tab {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    margin-top: 1.1rem;
+  }
+  .children-tab .children-grid {
+    margin-top: 0;
+  }
+  .manage-panel {
+    padding: 0.95rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+  .manage-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .manage-row {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .manage-row .input-dark {
+    flex: 1;
+    min-width: 150px;
+    font-size: 14px;
+    padding: 0.55rem 0.75rem;
+  }
+  .manage-row .narrow-select {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 104px;
+  }
+  .manage-row .season-num {
+    flex: 0 0 104px;
+    min-width: 0;
+  }
+  .manage-row .season-eps {
+    flex: 0 0 112px;
+    min-width: 0;
+  }
+  .manage-row .btn-amber,
+  .manage-row .btn-ghost {
+    padding: 0.55rem 0.9rem;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+  .manage-hint {
+    color: var(--dim);
+    font-size: 12px;
+    line-height: 1.45;
+    margin: 0;
+  }
+  .empty-children {
+    padding: 1.7rem 1.2rem;
+    text-align: center;
+  }
+  .mini-btn.danger {
+    color: #f0b0b0;
+    background: rgba(248, 113, 113, 0.1);
+  }
+  .mini-btn.danger:hover {
+    background: rgba(248, 113, 113, 0.2);
+  }
+  .mini-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+</style>

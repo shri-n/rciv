@@ -1,0 +1,90 @@
+mod api;
+mod commands;
+mod db;
+#[cfg(debug_assertions)]
+mod demo;
+mod keys;
+mod models;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Mutex;
+use tauri::Manager;
+use tauri_specta::{collect_commands, Builder};
+
+use db::Db;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let specta_builder = Builder::<tauri::Wry>::new().commands(collect_commands![
+        commands::home,
+        commands::library,
+        commands::search,
+        commands::add_media,
+        commands::add_custom,
+        commands::edit_media,
+        commands::reset_media_metadata,
+        commands::link_child,
+        commands::unlink_child,
+        commands::add_season,
+        commands::create_collection_with_child,
+        commands::create_collection_child,
+        commands::list_collections,
+        commands::detail,
+        commands::log_progress,
+        commands::add_note,
+        commands::set_status,
+        commands::start_rewatch,
+        commands::save_review,
+        commands::set_favorite,
+        commands::delete_entry,
+        commands::diary,
+        commands::stats,
+        commands::lists,
+        commands::create_list,
+        commands::delete_list,
+        commands::list_detail,
+        commands::add_to_list,
+        commands::remove_from_list,
+        commands::list_goals,
+        commands::set_goal,
+        commands::delete_goal,
+        commands::key_status,
+        commands::set_api_key,
+        commands::clear_api_key,
+        commands::export_json,
+    ]);
+
+    #[cfg(debug_assertions)]
+    {
+        let bindings_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/lib/bindings.ts");
+        specta_builder
+            .export(specta_typescript::Typescript::default(), bindings_path)
+            .expect("failed to export TypeScript bindings");
+    }
+
+    let invoke_handler = specta_builder.invoke_handler();
+
+    tauri::Builder::default()
+        .invoke_handler(invoke_handler)
+        .setup(move |app| {
+            specta_builder.mount_events(app);
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let db_path = data_dir.join("rciv.db");
+            let conn = Db::open(&db_path)?;
+            #[cfg(debug_assertions)]
+            if std::env::var("RCIV_DEMO").is_ok() {
+                if let Err(e) = demo::seed_demo(&conn) {
+                    eprintln!("demo seed failed: {e}");
+                }
+            }
+            app.manage(Db {
+                conn: Mutex::new(conn),
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running rciv");
+}

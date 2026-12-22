@@ -1,0 +1,403 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+/// A library item as rendered in the grid / list on Home and Library.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    /// media id
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<i64>,
+    pub cover: Option<String>,
+    pub unit: Option<String>,
+    pub total: Option<i64>,
+    pub status: String,
+    pub favorite: bool,
+    pub position: i64,
+    pub position_season: Option<i64>,
+    /// cumulative units consumed across seasons
+    pub watched: i64,
+    pub percent: f64,
+    /// e.g. "S3 E7/10" or "p 143/272"
+    pub progress_label: String,
+    pub rating: Option<f64>,
+    pub session_id: Option<String>,
+    pub added_at: i64,
+    pub updated_at: i64,
+    pub finished_at: Option<i64>,
+    pub has_seasons: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFilter {
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub favorite: Option<bool>,
+    pub q: Option<String>,
+    /// title | added | rating | year | progress | finished
+    pub sort: Option<String>,
+    pub list: Option<String>,
+    pub tag: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub media_id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<i64>,
+    pub cover: Option<String>,
+    pub source: String,
+    pub source_id: String,
+    pub total: Option<i64>,
+    pub unit: Option<String>,
+    pub overview: Option<String>,
+    pub genres: Vec<String>,
+    pub external_rating: Option<f64>,
+    pub in_library: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueItem {
+    pub card: Card,
+    pub session_id: String,
+    /// e.g. "S3 E7/10" or "p 143/272"
+    pub progress_label: String,
+    /// "progress" to add quick_step, "finish" to mark it completed
+    pub quick_action: String,
+    pub quick_step: i64,
+    pub quick_label: String,
+    pub next_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentFinish {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<i64>,
+    pub cover: Option<String>,
+    pub rating: Option<f64>,
+    pub finished_at: Option<i64>,
+    pub rewatch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeView {
+    pub continue_items: Vec<ContinueItem>,
+    pub recently_finished: Vec<RecentFinish>,
+    pub library_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaInfo {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<i64>,
+    pub cover: Option<String>,
+    pub total: Option<i64>,
+    pub unit: Option<String>,
+    pub overview: Option<String>,
+    pub genres: Vec<String>,
+    pub source: String,
+    pub source_id: Option<String>,
+    pub external_rating: Option<f64>,
+    pub extra: Vec<Fact>,
+    /// true when the user has edited the metadata locally
+    pub edited: bool,
+}
+
+/// Local edits to a media row, coming from the detail view's edit dialog.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaEdit {
+    pub title: String,
+    pub year: Option<i64>,
+    pub cover: Option<String>,
+    pub total: Option<i64>,
+    pub unit: Option<String>,
+    pub overview: Option<String>,
+    pub genres: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Fact {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryInfo {
+    pub id: String,
+    pub status: String,
+    pub raw_status: String,
+    pub status_override: bool,
+    pub favorite: bool,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonProgress {
+    pub season: i64,
+    pub media_id: String,
+    pub title: String,
+    pub total: Option<i64>,
+    pub watched: i64,
+    pub done: bool,
+    pub cover: Option<String>,
+    pub year: Option<i64>,
+    /// pointer is inside this season
+    pub current: bool,
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressInfo {
+    pub watched: i64,
+    pub total: Option<i64>,
+    pub unit: Option<String>,
+    pub percent: f64,
+    pub current_season: Option<i64>,
+    pub current_episode: Option<i64>,
+    pub next_label: Option<String>,
+    pub seasons: Vec<SeasonProgress>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    pub id: String,
+    pub status: String,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub position: i64,
+    pub position_season: Option<i64>,
+    pub rating: Option<f64>,
+    pub review: Option<String>,
+    pub spoiler: bool,
+    pub reviewed_at: Option<i64>,
+    pub number: i64,
+    pub rewatch: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EventInfo {
+    pub id: String,
+    pub session_id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: Option<i64>,
+    pub season: Option<i64>,
+    pub unit: Option<String>,
+    pub note: Option<String>,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewInfo {
+    pub session_id: String,
+    pub number: i64,
+    pub rating: Option<f64>,
+    pub review: Option<String>,
+    pub spoiler: bool,
+    pub reviewed_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildItem {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<i64>,
+    pub cover: Option<String>,
+    pub total: Option<i64>,
+    pub watched: i64,
+    pub done: bool,
+    pub current: bool,
+    pub position: i64,
+    pub season: Option<i64>,
+    pub in_library: bool,
+    /// custom | tmdb | anilist | ... — custom seasons can be removed locally
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Detail {
+    pub media: MediaInfo,
+    pub entry: Option<EntryInfo>,
+    pub progress: Option<ProgressInfo>,
+    pub session: Option<SessionInfo>,
+    pub sessions_count: i64,
+    pub events: Vec<EventInfo>,
+    pub children: Vec<ChildItem>,
+    pub reviews: Vec<ReviewInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiaryItem {
+    pub id: String,
+    pub media_id: String,
+    pub session_id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<i64>,
+    pub cover: Option<String>,
+    pub rating: Option<f64>,
+    pub review: Option<String>,
+    pub spoiler: bool,
+    pub rewatch: bool,
+    pub at: i64,
+    #[serde(rename = "eventType")]
+    pub event_type: String,
+    pub note: Option<String>,
+    pub value: Option<i64>,
+    pub season: Option<i64>,
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeCount {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub label: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthStat {
+    pub key: String,
+    pub label: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RatingBucket {
+    pub stars: i64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalView {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: i64,
+    pub target: i64,
+    pub current: i64,
+    pub percent: f64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreCount {
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsView {
+    pub period: String,
+    pub finished: i64,
+    pub avg_rating: Option<f64>,
+    pub time_hours: f64,
+    pub pages: i64,
+    pub episodes: i64,
+    pub by_type: Vec<TypeCount>,
+    pub by_month: Vec<MonthStat>,
+    /// day | week | month — what the bar buckets represent
+    pub bucket: String,
+    pub rating_distribution: Vec<RatingBucket>,
+    pub top_genres: Vec<GenreCount>,
+    pub goals: Vec<GoalView>,
+    pub range_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSummary {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub ranked: bool,
+    pub smart_filter: Option<String>,
+    pub count: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDetail {
+    pub list: ListSummary,
+    pub items: Vec<Card>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyStatus {
+    pub provider: String,
+    pub label: String,
+    pub configured: bool,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomMediaDraft {
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub year: Option<i64>,
+    pub total: Option<i64>,
+    pub unit: Option<String>,
+    pub cover: Option<String>,
+    pub overview: Option<String>,
+    pub genres: Vec<String>,
+}
+
+/// A collection the current media can be filed into (or already is).
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionLink {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// number of child entries with a status
+    pub total: i64,
+    pub done: i64,
+    /// true when this media is currently a child of the collection
+    pub contains: bool,
+}

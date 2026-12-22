@@ -1,0 +1,978 @@
+use rusqlite::Connection;
+
+use crate::api::{SearchDraft, SeasonDraft};
+use crate::db::{library, links, lists, media, progress, stats, Db};
+use crate::models::{CustomMediaDraft, LibraryFilter, MediaEdit};
+
+fn conn() -> Connection {
+    Db::open_in_memory().expect("in-memory db")
+}
+
+fn book_draft() -> CustomMediaDraft {
+    CustomMediaDraft {
+        title: "Test Book".into(),
+        kind: "book".into(),
+        year: Some(2024),
+        total: Some(100),
+        unit: None,
+        cover: None,
+        overview: Some("A book for tests.".into()),
+        genres: vec!["Fiction".into()],
+    }
+}
+
+fn tv_draft() -> SearchDraft {
+    SearchDraft {
+        source: "tmdb".into(),
+        source_id: "999".into(),
+        kind: "tv".into(),
+        title: "Test Show".into(),
+        year: Some(2020),
+        cover: None,
+        total: Some(20),
+        unit: Some("ep".into()),
+        overview: Some("A show for tests.".into()),
+        genres: vec!["Drama".into()],
+        external_rating: Some(8.0),
+        facts: vec![],
+        seasons: vec![
+            SeasonDraft {
+                season: 1,
+                title: "Season 1".into(),
+                total: Some(10),
+                cover: None,
+                year: Some(2020),
+                overview: None,
+            },
+            SeasonDraft {
+                season: 2,
+                title: "Season 2".into(),
+                total: Some(10),
+                cover: None,
+                year: Some(2021),
+                overview: None,
+            },
+        ],
+    }
+}
+
+#[test]
+fn schema_and_device_id() {
+    let c = conn();
+    let id = crate::db::get_meta(&c, "device_id").expect("device id");
+    assert!(!id.is_empty());
+    let tables: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('media','edges','entries','sessions','events','lists','list_items','tags','entry_tags','goals','meta')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 11);
+}
+
+#[test]
+fn flat_progress_lifecycle() {
+    let c = conn();
+    let id = media::add_custom(&c, &book_draft()).unwrap();
+    let cards = library::library(&c, &LibraryFilter::default()).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].status, "planned");
+    assert!(cards[0].session_id.is_none());
+
+    progress::set_status(&c, &id, "active").unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    let sess = d.session.clone().expect("session exists");
+    assert_eq!(sess.number, 1);
+    assert_eq!(d.entry.as_ref().unwrap().status, "active");
+    assert_eq!(d.events.len(), 1);
+    assert_eq!(d.events[0].kind, "started");
+
+    progress::log_progress(&c, &sess.id, 30, None, None, None).unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.progress.as_ref().unwrap().watched, 30);
+    assert!((d.progress.as_ref().unwrap().percent - 30.0).abs() < 0.01);
+    assert_eq!(d.progress.as_ref().unwrap().unit.as_deref(), Some("pg"));
+
+    // +10 and a note
+    progress::log_progress(&c, &sess.id, 40, None, Some("good bit".into()), None).unwrap();
+    progress::add_note(&c, &sess.id, "a standalone note", None).unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.events.len(), 4);
+    assert_eq!(d.entry.as_ref().unwrap().status, "active");
+
+    // reach the end -> finished
+    progress::log_progress(&c, &sess.id, 100, None, None, None).unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.entry.as_ref().unwrap().status, "completed");
+    assert_eq!(d.session.as_ref().unwrap().status, "completed");
+    assert_eq!(d.progress.as_ref().unwrap().percent, 100.0);
+    assert_eq!(d.events.last().unwrap().kind, "finished");
+    assert!(d.session.as_ref().unwrap().closed_ok());
+
+    // further progress on a finished run is rejected
+    assert!(progress::log_progress(&c, &sess.id, 101, None, None, None).is_err());
+
+    // diary has the finish
+    let diary = library::diary(&c, false).unwrap();
+    assert_eq!(diary.len(), 1);
+    assert_eq!(diary[0].event_type, "finished");
+    assert_eq!(diary[0].media_id, id);
+
+    // rewatch starts session 2 and resets the pointer
+    let rewatch = progress::start_rewatch(&c, &id).unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.sessions_count, 2);
+    assert_eq!(d.session.as_ref().unwrap().id, rewatch);
+    assert!(d.session.as_ref().unwrap().rewatch);
+    assert_eq!(d.progress.as_ref().unwrap().watched, 0);
+    assert_eq!(d.entry.as_ref().unwrap().status, "active");
+    // the only finished event so far is still from run 1
+    let diary = library::diary(&c, false).unwrap();
+    assert_eq!(diary.len(), 1);
+    assert!(!diary[0].rewatch);
+
+    // finish run 2 -> the newest diary entry is a rewatch
+    progress::log_progress(&c, &rewatch, 100, None, None, None).unwrap();
+    let diary = library::diary(&c, false).unwrap();
+    assert_eq!(diary.len(), 2);
+    assert!(diary[0].rewatch);
+    assert!(!diary[1].rewatch);
+}
+
+trait ClosedOk {
+    fn closed_ok(&self) -> bool;
+}
+impl ClosedOk for crate::models::SessionInfo {
+    fn closed_ok(&self) -> bool {
+        self.status == "completed" && self.ended_at.is_some()
+    }
+}
+
+#[test]
+fn seasonal_tv_flow() {
+    let c = conn();
+    let draft = tv_draft();
+    let m = media::upsert_draft(&c, &draft).unwrap();
+    media::ensure_entry(&c, &m.id).unwrap();
+    let d = library::detail(&c, &m.id).unwrap();
+    assert_eq!(d.children.len(), 2);
+    assert_eq!(d.children[0].title, "Season 1");
+    assert_eq!(d.children[1].total, Some(10));
+
+    progress::set_status(&c, &m.id, "active").unwrap();
+    let d = library::detail(&c, &m.id).unwrap();
+    let sess = d.session.clone().unwrap();
+    assert_eq!(sess.position_season, Some(1));
+    let p = d.progress.clone().unwrap();
+    assert_eq!(p.seasons.len(), 2);
+    assert_eq!(p.current_season, Some(1));
+    assert!(p.seasons[0].current);
+    assert_eq!(p.watched, 0);
+    assert_eq!(p.total, Some(20));
+
+    // watch through the end of season 1 -> rolls into season 2 at E0
+    progress::log_progress(&c, &sess.id, 10, Some(1), None, None).unwrap();
+    let d = library::detail(&c, &m.id).unwrap();
+    assert_eq!(d.session.as_ref().unwrap().position_season, Some(2));
+    assert_eq!(d.session.as_ref().unwrap().position, 0);
+    let p = d.progress.clone().unwrap();
+    assert_eq!(p.watched, 10);
+    assert!(p.seasons[0].done);
+    assert!(p.seasons[1].current);
+    assert_eq!(p.next_label.as_deref(), Some("E1"));
+    assert_eq!(d.entry.as_ref().unwrap().status, "active");
+
+    // partial season 2
+    progress::log_progress(&c, &sess.id, 3, Some(2), None, None).unwrap();
+    let d = library::detail(&c, &m.id).unwrap();
+    assert_eq!(d.progress.as_ref().unwrap().watched, 13);
+    assert_eq!(d.progress.as_ref().unwrap().next_label.as_deref(), Some("E4"));
+
+    // finish season 2 -> completed
+    progress::log_progress(&c, &sess.id, 10, Some(2), None, None).unwrap();
+    let d = library::detail(&c, &m.id).unwrap();
+    assert_eq!(d.session.as_ref().unwrap().status, "completed");
+    assert_eq!(d.progress.as_ref().unwrap().watched, 20);
+    assert_eq!(d.progress.as_ref().unwrap().percent, 100.0);
+    assert_eq!(d.entry.as_ref().unwrap().status, "completed");
+
+    // library card reflects derived label & percent
+    let cards = library::library(&c, &LibraryFilter::default()).unwrap();
+    let card = cards.iter().find(|x| x.id == m.id).unwrap();
+    assert_eq!(card.status, "completed");
+    assert_eq!(card.watched, 20);
+    assert!(card.has_seasons);
+    assert!(card.progress_label.starts_with("S2 E10/10"));
+
+    // re-upserting with only one season soft-deletes the removed season
+    let mut smaller = draft.clone();
+    smaller.seasons.truncate(1);
+    media::upsert_draft(&c, &smaller).unwrap();
+    let d = library::detail(&c, &m.id).unwrap();
+    assert_eq!(d.children.len(), 1);
+}
+
+#[test]
+fn pause_resume_drop_and_manual_complete() {
+    let c = conn();
+    let id = media::add_custom(&c, &book_draft()).unwrap();
+    progress::set_status(&c, &id, "paused").unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.entry.as_ref().unwrap().status, "paused");
+    assert_eq!(d.session.as_ref().unwrap().status, "paused");
+
+    // logging progress resumes the session
+    let sid = d.session.as_ref().unwrap().id.clone();
+    progress::log_progress(&c, &sid, 12, None, None, None).unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.entry.as_ref().unwrap().status, "active");
+    assert_eq!(d.session.as_ref().unwrap().status, "active");
+
+    progress::set_status(&c, &id, "dropped").unwrap();
+    assert_eq!(library::detail(&c, &id).unwrap().entry.unwrap().status, "dropped");
+
+    // manually completing a planned item without any progress
+    let id2 = media::add_custom(
+        &c,
+        &CustomMediaDraft {
+            title: "Quick Movie".into(),
+            kind: "movie".into(),
+            year: None,
+            total: Some(120),
+            unit: None,
+            cover: None,
+            overview: None,
+            genres: vec![],
+        },
+    )
+    .unwrap();
+    progress::set_status(&c, &id2, "completed").unwrap();
+    let d = library::detail(&c, &id2).unwrap();
+    assert_eq!(d.entry.as_ref().unwrap().status, "completed");
+    assert_eq!(d.progress.as_ref().unwrap().watched, 120);
+    assert_eq!(d.progress.as_ref().unwrap().percent, 100.0);
+    assert_eq!(d.session.as_ref().unwrap().status, "completed");
+
+    // favorite + remove
+    progress::set_favorite(&c, &id2, true).unwrap();
+    let cards = library::library(
+        &c,
+        &LibraryFilter {
+            favorite: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, id2);
+
+    progress::delete_entry(&c, &id2).unwrap();
+    let cards = library::library(&c, &LibraryFilter::default()).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].id, id);
+}
+
+#[test]
+fn review_and_rating_validation() {
+    let c = conn();
+    let id = media::add_custom(&c, &book_draft()).unwrap();
+    progress::set_status(&c, &id, "active").unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    let sid = d.session.unwrap().id;
+
+    assert!(progress::save_review(&c, &sid, Some(6.0), None, false).is_err());
+    progress::save_review(&c, &sid, Some(4.5), Some("Lovely.".into()), false).unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.session.as_ref().unwrap().rating, Some(4.5));
+    assert_eq!(d.reviews.len(), 1);
+    let cards = library::library(&c, &LibraryFilter::default()).unwrap();
+    assert_eq!(cards[0].rating, Some(4.5));
+
+    // clear the review
+    progress::save_review(&c, &sid, None, Some("  ".into()), false).unwrap();
+    let d = library::detail(&c, &id).unwrap();
+    assert_eq!(d.reviews.len(), 0);
+    assert!(d.session.as_ref().unwrap().review.is_none());
+}
+
+#[test]
+fn search_cache_and_library_membership() {
+    let c = conn();
+    let draft = SearchDraft {
+        source: "anilist".into(),
+        source_id: "1".into(),
+        kind: "anime".into(),
+        title: "Cache Me".into(),
+        year: Some(2023),
+        cover: None,
+        total: Some(12),
+        unit: Some("ep".into()),
+        overview: Some("Cached overview".into()),
+        genres: vec!["Action".into()],
+        external_rating: Some(7.5),
+        facts: vec![],
+        seasons: vec![],
+    };
+    let hits = media::cache_search(&c, std::slice::from_ref(&draft)).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].in_library);
+    assert_eq!(hits[0].media_id, "anilist:anime:1");
+    // caching again stays one row and updates metadata
+    let hits = media::cache_search(&c, std::slice::from_ref(&draft)).unwrap();
+    assert_eq!(hits.len(), 1);
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM media", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+    // add to library
+    media::ensure_entry(&c, &hits[0].media_id).unwrap();
+    let hits = media::cache_search(&c, std::slice::from_ref(&draft)).unwrap();
+    assert!(hits[0].in_library);
+    let cards = library::library(&c, &LibraryFilter::default()).unwrap();
+    assert_eq!(cards.len(), 1);
+    // search-only cache items don't appear twice
+    assert_eq!(cards[0].title, "Cache Me");
+
+    // a later search with no overview keeps the cached detail
+    let mut sparse = draft.clone();
+    sparse.overview = None;
+    sparse.genres = vec![];
+    sparse.facts = vec![];
+    let hits = media::cache_search(&c, &[sparse]).unwrap();
+    assert_eq!(hits[0].overview.as_deref(), Some("Cached overview"));
+    assert_eq!(hits[0].genres, vec!["Action".to_string()]);
+}
+
+#[test]
+fn lists_and_goals() {
+    let c = conn();
+    let a = media::add_custom(&c, &book_draft()).unwrap();
+    let b = media::add_custom(
+        &c,
+        &CustomMediaDraft {
+            title: "Second".into(),
+            ..book_draft()
+        },
+    )
+    .unwrap();
+    let l1 = lists::create_list(&c, "Favourites", Some("best of"), true).unwrap();
+    assert!(lists::create_list(&c, "  ", None, false).is_err());
+    lists::add_to_list(&c, &l1.id, &a).unwrap();
+    lists::add_to_list(&c, &l1.id, &b).unwrap();
+    // idempotent
+    lists::add_to_list(&c, &l1.id, &a).unwrap();
+    let detail = lists::list_detail(&c, &l1.id).unwrap();
+    assert_eq!(detail.items.len(), 2);
+    assert_eq!(detail.items[0].id, a);
+    lists::remove_from_list(&c, &l1.id, &a).unwrap();
+    let detail = lists::list_detail(&c, &l1.id).unwrap();
+    assert_eq!(detail.items.len(), 1);
+    assert_eq!(lists::list_lists(&c).unwrap().len(), 1);
+
+    // adding something not in the library fails
+    assert!(lists::add_to_list(&c, &l1.id, "nope").is_err());
+
+    lists::delete_list(&c, &l1.id).unwrap();
+    assert!(lists::list_lists(&c).unwrap().is_empty());
+
+    // goals
+    let year = 2026;
+    stats::set_goal(&c, "book", year, 2).unwrap();
+    stats::set_goal(&c, "book", year, 3).unwrap(); // updates in place
+    assert!(stats::set_goal(&c, "book", year, 0).is_err());
+    // finish one book
+    progress::set_status(&c, &a, "completed").unwrap();
+    let goals = stats::list_goals(&c, year).unwrap();
+    assert_eq!(goals.len(), 1);
+    assert_eq!(goals[0].target, 3);
+    assert_eq!(goals[0].current, 1);
+    assert!(goals[0].label.contains("3 books"));
+    stats::delete_goal(&c, &goals[0].id).unwrap();
+    assert!(stats::list_goals(&c, year).unwrap().is_empty());
+}
+
+#[test]
+fn collection_status_rollup_respects_override() {
+    let c = conn();
+    // parent + two children, manually linked as a collection
+    let parent = media::add_custom(
+        &c,
+        &CustomMediaDraft {
+            title: "My Franchise".into(),
+            kind: "collection".into(),
+            ..book_draft()
+        },
+    )
+    .unwrap();
+    let a = media::add_custom(&c, &book_draft()).unwrap();
+    let b = media::add_custom(&c, &CustomMediaDraft { title: "Second".into(), ..book_draft() }).unwrap();
+    let now = crate::db::now_ms();
+    for child in [&a, &b] {
+        c.execute(
+            "INSERT INTO edges (id, parent_id, child_id, kind, position, updated_at) VALUES (?1, ?2, ?3, 'collection', 1, ?4)",
+            rusqlite::params![crate::db::new_id(), parent, child, now],
+        )
+        .unwrap();
+    }
+    let status_of = |c: &Connection| {
+        library::library(c, &LibraryFilter::default())
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == parent)
+            .unwrap()
+            .status
+    };
+    assert_eq!(status_of(&c), "planned");
+    progress::set_status(&c, &a, "completed").unwrap();
+    // one of two children finished -> in progress
+    assert_eq!(status_of(&c), "active");
+    progress::set_status(&c, &b, "active").unwrap();
+    assert_eq!(status_of(&c), "active");
+
+    // manual override wins over the roll-up
+    progress::set_status(&c, &parent, "dropped").unwrap();
+    assert_eq!(status_of(&c), "dropped");
+
+    // both children done -> completed when not overridden
+    let c2 = conn();
+    let parent2 = media::add_custom(&c2, &CustomMediaDraft { title: "Franchise 2".into(), kind: "collection".into(), ..book_draft() }).unwrap();
+    let x = media::add_custom(&c2, &book_draft()).unwrap();
+    c2.execute(
+        "INSERT INTO edges (id, parent_id, child_id, kind, position, updated_at) VALUES (?1, ?2, ?3, 'collection', 1, ?4)",
+        rusqlite::params![crate::db::new_id(), parent2, x, now],
+    ).unwrap();
+    progress::set_status(&c2, &x, "completed").unwrap();
+    let card = library::library(&c2, &LibraryFilter::default()).unwrap().into_iter().find(|x| x.id == parent2).unwrap();
+    assert_eq!(card.status, "completed");
+}
+
+#[test]
+fn demo_seed_drives_every_query() {
+    let c = conn();
+    crate::demo::seed_demo(&c).unwrap();
+    crate::demo::seed_demo(&c).unwrap(); // idempotent
+
+    let home = library::home(&c).unwrap();
+    assert_eq!(home.library_count, 10);
+    assert_eq!(home.continue_items.len(), 4);
+    assert_eq!(home.recently_finished.len(), 4);
+
+    let got = home
+        .continue_items
+        .iter()
+        .find(|x| x.card.title == "Game of Thrones")
+        .unwrap();
+    assert_eq!(got.progress_label, "S3 E7/10");
+    assert_eq!(got.next_label.as_deref(), Some("E8"));
+    assert_eq!(got.quick_label, "+1 ep");
+    assert_eq!(got.card.watched, 27);
+
+    let piranesi = home
+        .continue_items
+        .iter()
+        .find(|x| x.card.title == "Piranesi")
+        .unwrap();
+    assert_eq!(piranesi.quick_step, 10);
+    assert_eq!(piranesi.progress_label, "p 143/272");
+
+    let cards = library::library(
+        &c,
+        &LibraryFilter {
+            kind: Some("anime".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(cards.len(), 2);
+    let active = library::library(
+        &c,
+        &LibraryFilter {
+            status: Some("active".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(active.len(), 4);
+    let favs = library::library(
+        &c,
+        &LibraryFilter {
+            favorite: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(favs.len(), 4);
+    let sorted = library::library(
+        &c,
+        &LibraryFilter {
+            sort: Some("title".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(sorted.windows(2).all(|w| w[0].title.to_lowercase() <= w[1].title.to_lowercase()));
+
+    let d = library::detail(&c, "tmdb:tv:1399").unwrap();
+    assert_eq!(d.events.len(), 8);
+    assert_eq!(d.children.len(), 8);
+    assert_eq!(d.sessions_count, 1);
+    assert_eq!(d.progress.as_ref().unwrap().watched, 27);
+    assert_eq!(d.progress.as_ref().unwrap().total, Some(73));
+
+    let movies = library::detail(&c, "tmdb:movie:693134").unwrap();
+    assert_eq!(movies.session.as_ref().unwrap().rating, Some(4.5));
+    assert_eq!(movies.reviews.len(), 1);
+    assert_eq!(movies.progress.as_ref().unwrap().watched, 166);
+    let finished_events = movies.events.iter().filter(|e| e.kind == "finished").count();
+    assert_eq!(finished_events, 1);
+
+    let diary = library::diary(&c, false).unwrap();
+    assert_eq!(diary.len(), 5); // 5 finished runs including Chainsaw Man's two
+    let diary_all = library::diary(&c, true).unwrap();
+    assert!(diary_all.len() > diary.len());
+    assert_eq!(diary_all.iter().filter(|x| x.rewatch && x.event_type == "finished").count(), 1);
+
+    for period in ["week", "month", "year", "all", "custom"] {
+        let from = if period == "custom" { Some(crate::db::now_ms() - 90 * 86_400_000) } else { None };
+        let st = stats::stats(&c, period, from, if period == "custom" { Some(crate::db::now_ms()) } else { None }).unwrap();
+        assert!(!st.by_month.is_empty(), "period {period} buckets");
+        if period == "all" {
+            assert_eq!(st.finished, 5);
+            assert_eq!(st.avg_rating, Some(4.1));
+            assert_eq!(st.by_type.iter().find(|t| t.kind == "anime").unwrap().count, 2);
+            assert_eq!(st.by_type.iter().find(|t| t.kind == "book").unwrap().count, 1);
+            assert!(st.time_hours > 0.0);
+            assert_eq!(st.goals.len(), 3);
+            assert!(st.top_genres.iter().any(|g| g.name == "Fantasy"));
+        }
+    }
+
+    let ls = lists::list_lists(&c).unwrap();
+    assert_eq!(ls.len(), 2);
+    let fav_list = ls.iter().find(|l| l.name == "All-time favourites").unwrap();
+    assert_eq!(fav_list.count, 3);
+    assert!(fav_list.ranked);
+    let ld = lists::list_detail(&c, &fav_list.id).unwrap();
+    assert_eq!(ld.items[0].title, "Dune: Part Two");
+
+    let export = crate::db::export::export_json(&c).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&export).unwrap();
+    assert!(v["media"].as_array().unwrap().len() >= 10);
+    assert_eq!(v["entries"].as_array().unwrap().len(), 10);
+    assert_eq!(v["lists"].as_array().unwrap().len(), 2);
+    assert!(v.get("meta").is_none());
+}
+
+#[test]
+fn editing_metadata_is_persisted_protected_and_resettable() {
+    let c = conn();
+    let draft = SearchDraft {
+        source: "anilist".into(),
+        source_id: "42".into(),
+        kind: "anime".into(),
+        title: "Original Title".into(),
+        year: Some(2019),
+        cover: Some("https://example.com/original.jpg".into()),
+        total: Some(12),
+        unit: Some("ep".into()),
+        overview: Some("Original overview.".into()),
+        genres: vec!["Action".into()],
+        external_rating: Some(8.1),
+        facts: vec![("Format".into(), "TV".into())],
+        seasons: vec![],
+    };
+    let media = media::upsert_draft(&c, &draft).unwrap();
+    media::ensure_entry(&c, &media.id).unwrap();
+    assert!(!media.edited);
+
+    let edit = MediaEdit {
+        title: "  Fixed Title  ".into(),
+        year: Some(2020),
+        cover: Some("https://example.com/cover.jpg".into()),
+        total: Some(24),
+        unit: Some("ep".into()),
+        overview: Some("Better overview.".into()),
+        genres: vec![" Drama ".into(), "drama".into(), "Fantasy".into(), "  ".into()],
+    };
+    media::edit_media(&c, &media.id, &edit).unwrap();
+
+    let m = media::get_media(&c, &media.id).unwrap().unwrap();
+    assert!(m.edited);
+    assert_eq!(m.title, "Fixed Title");
+    assert_eq!(m.year, Some(2020));
+    assert_eq!(m.cover.as_deref(), Some("https://example.com/cover.jpg"));
+    assert_eq!(m.total, Some(24));
+    let d = library::detail(&c, &media.id).unwrap();
+    assert!(d.media.edited);
+    assert_eq!(d.media.title, "Fixed Title");
+    assert_eq!(d.media.overview.as_deref(), Some("Better overview."));
+    assert_eq!(d.media.genres, vec!["Drama".to_string(), "Fantasy".to_string()]);
+    // unchanged parts of the data blob survive
+    assert_eq!(d.media.external_rating, Some(8.1));
+    assert_eq!(d.media.extra.len(), 1);
+
+    // progress recalculates against the edited total
+    progress::set_status(&c, &media.id, "active").unwrap();
+    let d = library::detail(&c, &media.id).unwrap();
+    let sid = d.session.unwrap().id;
+    progress::log_progress(&c, &sid, 12, None, None, None).unwrap();
+    let card = library::library(&c, &LibraryFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == media.id)
+        .unwrap();
+    assert_eq!(card.percent, 50.0);
+    assert_eq!(card.status, "active");
+
+    // search caching and API detail refreshes must not clobber local edits
+    let hits = media::cache_search(&c, std::slice::from_ref(&draft)).unwrap();
+    assert_eq!(hits[0].title, "Fixed Title");
+    assert_eq!(hits[0].cover.as_deref(), Some("https://example.com/cover.jpg"));
+    let refreshed = media::upsert_draft(&c, &draft).unwrap();
+    assert_eq!(refreshed.title, "Fixed Title");
+    assert!(refreshed.edited);
+
+    // force refresh (used by "Reset to imported data") restores source metadata and clears the flag
+    let restored = media::upsert_draft_force(&c, &draft).unwrap();
+    assert_eq!(restored.title, "Original Title");
+    assert!(!restored.edited);
+    let d = library::detail(&c, &media.id).unwrap();
+    assert!(!d.media.edited);
+    assert_eq!(d.media.cover.as_deref(), Some("https://example.com/original.jpg"));
+    assert_eq!(d.media.total, Some(12));
+    assert_eq!(d.media.genres, vec!["Action".to_string()]);
+
+    // validation
+    let base = MediaEdit {
+        title: "ok".into(),
+        year: None,
+        cover: None,
+        total: None,
+        unit: None,
+        overview: None,
+        genres: vec![],
+    };
+    assert!(media::edit_media(&c, &media.id, &MediaEdit { title: "   ".into(), ..base.clone() }).is_err());
+    assert!(media::edit_media(&c, &media.id, &MediaEdit { cover: Some("ftp://nope".into()), ..base.clone() }).is_err());
+    assert!(media::edit_media(&c, &media.id, &MediaEdit { total: Some(0), ..base.clone() }).is_err());
+    assert!(media::edit_media(&c, &media.id, &MediaEdit { year: Some(10000), ..base.clone() }).is_err());
+    assert!(media::edit_media(&c, &media.id, &MediaEdit { title: "x".repeat(301), ..base.clone() }).is_err());
+    assert!(media::edit_media(&c, "does-not-exist", &base).is_err());
+
+    // manual (custom) entries can be edited as well, and the edit bumps the entry timestamp
+    let cid = media::add_custom(&c, &book_draft()).unwrap();
+    let before = library::library(&c, &LibraryFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == cid)
+        .unwrap()
+        .updated_at;
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    media::edit_media(
+        &c,
+        &cid,
+        &MediaEdit {
+            title: "Manual Edit".into(),
+            year: None,
+            cover: None,
+            total: Some(50),
+            unit: None,
+            overview: Some("mine".into()),
+            genres: vec![],
+        },
+    )
+    .unwrap();
+    let d = library::detail(&c, &cid).unwrap();
+    assert_eq!(d.media.title, "Manual Edit");
+    assert_eq!(d.media.total, Some(50));
+    assert!(d.media.edited);
+    let after = library::library(&c, &LibraryFilter::default())
+        .unwrap()
+        .into_iter()
+        .find(|x| x.id == cid)
+        .unwrap()
+        .updated_at;
+    assert!(after > before);
+}
+
+
+fn collection_draft(title: &str) -> CustomMediaDraft {
+    CustomMediaDraft {
+        title: title.into(),
+        kind: "collection".into(),
+        year: None,
+        total: None,
+        unit: None,
+        cover: None,
+        overview: None,
+        genres: vec![],
+    }
+}
+
+#[test]
+fn link_child_validates_kinds_and_blocks_cycles() {
+    let c = conn();
+    let c1 = media::add_custom(&c, &collection_draft("Franchise")).unwrap();
+    let c2 = media::add_custom(&c, &collection_draft("Nested Collection")).unwrap();
+    let book = media::add_custom(&c, &book_draft()).unwrap();
+
+    // valid collection link
+    links::link_child(&c, &c1, &book, "collection", None, None).unwrap();
+    // idempotent: linking again keeps a single child
+    links::link_child(&c, &c1, &book, "collection", None, None).unwrap();
+    let d = library::detail(&c, &c1).unwrap();
+    assert_eq!(d.children.len(), 1);
+    assert_eq!(d.children[0].id, book);
+    assert_eq!(d.children[0].source, "custom");
+    assert!(d.children[0].in_library);
+
+    // descendant roll-up totals are computed from the edges
+    let rollup = links::list_collections(&c, Some(&book)).unwrap();
+    let f = rollup.iter().find(|x| x.id == c1).unwrap();
+    assert_eq!(f.total, 1);
+    assert_eq!(f.done, 0);
+    assert!(f.contains);
+    // a collection is never listed as a collection of itself
+    assert!(links::list_collections(&c, Some(&c1)).unwrap().iter().all(|x| x.id != c1));
+
+    // wrong parent/child kinds are rejected
+    assert!(links::link_child(&c, &book, &c2, "collection", None, None).is_err());
+    assert!(links::link_child(&c, &c1, &book, "structure", None, None).is_err());
+    assert!(links::link_child(&c, &c1, &book, "bogus", None, None).is_err());
+    assert!(links::link_child(&c, &c1, &c1, "collection", None, None).is_err());
+    assert!(links::link_child(&c, &c1, "missing", "collection", None, None).is_err());
+
+    // nested collections work and cycles are blocked by the recursive CTE
+    links::link_child(&c, &c1, &c2, "collection", None, None).unwrap();
+    assert_eq!(library::detail(&c, &c1).unwrap().children.len(), 2);
+    let err = links::link_child(&c, &c2, &c1, "collection", None, None).unwrap_err();
+    assert!(err.contains("loop"), "unexpected error: {err}");
+    links::link_child(&c, &c2, &book, "collection", None, None).unwrap();
+    // c1 -> c2 -> book is fine; c1 -> book is also a valid multi-parent link
+    assert!(links::link_child(&c, &c1, &c2, "collection", None, None).is_ok());
+
+    // unlinking removes the edge but not the child itself
+    links::unlink_child(&c, &c1, &c2, "collection").unwrap();
+    let ids: Vec<String> = library::detail(&c, &c1).unwrap().children.into_iter().map(|x| x.id).collect();
+    assert_eq!(ids, vec![book.clone()]);
+    assert!(media::get_media(&c, &c2).unwrap().is_some());
+    assert!(links::unlink_child(&c, &c1, &c2, "collection").is_err());
+
+    // removing a child from its last collection leaves the child in the library
+    links::unlink_child(&c, &c1, &book, "collection").unwrap();
+    assert!(library::detail(&c, &c1).unwrap().children.is_empty());
+    assert!(library::detail(&c, &book).unwrap().entry.is_some());
+}
+
+#[test]
+fn collection_rollup_drives_card_and_detail_progress() {
+    let c = conn();
+    let coll = media::add_custom(&c, &collection_draft("Trilogy")).unwrap();
+    let a = media::add_custom(&c, &book_draft()).unwrap();
+    let b = media::add_custom(
+        &c,
+        &CustomMediaDraft {
+            title: "Second Book".into(),
+            ..book_draft()
+        },
+    )
+    .unwrap();
+    links::link_child(&c, &coll, &a, "collection", None, None).unwrap();
+    links::link_child(&c, &coll, &b, "collection", Some(2), Some(2)).unwrap();
+
+    let card_of = |c: &Connection, id: &str| {
+        library::library(c, &LibraryFilter::default())
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == id)
+            .unwrap()
+    };
+    let card = card_of(&c, &coll);
+    assert_eq!(card.status, "planned");
+    assert_eq!(card.total, Some(2));
+    assert_eq!(card.watched, 0);
+    assert_eq!(card.progress_label, "0/2");
+    let d = library::detail(&c, &coll).unwrap();
+    assert_eq!(d.entry.as_ref().unwrap().status, "planned");
+    let p = d.progress.as_ref().unwrap();
+    assert_eq!((p.watched, p.total, p.percent), (0, Some(2), 0.0));
+    assert!(p.seasons.is_empty());
+    let ids: Vec<String> = d.children.iter().map(|x| x.id.clone()).collect();
+    assert_eq!(ids, vec![a.clone(), b.clone()]);
+
+    // one child finished -> collection is active and half done
+    progress::set_status(&c, &a, "completed").unwrap();
+    let card = card_of(&c, &coll);
+    assert_eq!(card.status, "active");
+    assert_eq!(card.watched, 1);
+    assert_eq!(card.percent, 50.0);
+    assert_eq!(card.progress_label, "1/2");
+    let d = library::detail(&c, &coll).unwrap();
+    assert_eq!(d.entry.as_ref().unwrap().status, "active");
+    assert_eq!(d.progress.as_ref().unwrap().watched, 1);
+    assert_eq!(d.progress.as_ref().unwrap().percent, 50.0);
+    let child = d.children.iter().find(|x| x.id == a).unwrap();
+    assert!(child.done);
+    let child_b = d.children.iter().find(|x| x.id == b).unwrap();
+    assert!(!child_b.done);
+
+    // all children finished -> completed
+    progress::set_status(&c, &b, "completed").unwrap();
+    let card = card_of(&c, &coll);
+    assert_eq!(card.status, "completed");
+    assert_eq!(card.percent, 100.0);
+    assert_eq!(card.progress_label, "2/2");
+    assert_eq!(library::detail(&c, &coll).unwrap().entry.unwrap().status, "completed");
+
+    // manual override changes the status but the rolled-up progress still reflects children
+    progress::set_status(&c, &coll, "dropped").unwrap();
+    let card = card_of(&c, &coll);
+    assert_eq!(card.status, "dropped");
+    assert_eq!(card.watched, 2);
+    assert_eq!(card.progress_label, "2/2");
+
+    // a fresh collection hosting only already-finished children derives completed immediately
+    let c2 = media::add_custom(&c, &collection_draft("Finished Set")).unwrap();
+    links::link_child(&c, &c2, &a, "collection", None, None).unwrap();
+    let card = card_of(&c, &c2);
+    assert_eq!(card.status, "completed");
+    assert_eq!(card.progress_label, "1/1");
+}
+
+#[test]
+fn create_collection_flows_and_new_children() {
+    let c = conn();
+    let child = media::add_custom(&c, &book_draft()).unwrap();
+    assert!(links::create_collection_with_child(&c, "   ", &child).is_err());
+    assert!(links::create_collection_with_child(&c, "Nope", "missing").is_err());
+
+    let coll = links::create_collection_with_child(&c, "  My Saga  ", &child).unwrap();
+    let d = library::detail(&c, &coll).unwrap();
+    assert_eq!(d.media.title, "My Saga");
+    assert_eq!(d.media.kind, "collection");
+    assert!(d.entry.is_some(), "a new collection becomes a library entry");
+    assert_eq!(d.children.len(), 1);
+    assert_eq!(d.children[0].id, child);
+    assert_eq!(d.progress.as_ref().unwrap().total, Some(1));
+
+    // create a brand-new child inside the collection atomically
+    let new_child = links::create_collection_child(
+        &c,
+        &coll,
+        &CustomMediaDraft {
+            title: "P处理".into(),
+            kind: "manga".into(),
+            year: Some(2025),
+            total: Some(40),
+            unit: None,
+            cover: None,
+            overview: None,
+            genres: vec![],
+        },
+    )
+    .unwrap();
+    let d = library::detail(&c, &coll).unwrap();
+    assert_eq!(d.children.len(), 2);
+    assert!(d.children.iter().any(|x| x.id == new_child));
+    let child_detail = library::detail(&c, &new_child).unwrap();
+    assert_eq!(child_detail.entry.as_ref().unwrap().status, "planned");
+    assert_eq!(child_detail.media.kind, "manga");
+    assert_eq!(child_detail.media.total, Some(40));
+    assert_eq!(child_detail.media.unit.as_deref(), Some("ch"));
+    assert_eq!(d.progress.as_ref().unwrap().total, Some(2));
+
+    // cannot create collection children under non-collection parents or with season drafts
+    assert!(links::create_collection_child(&c, &child, &book_draft()).is_err());
+    assert!(links::create_collection_child(
+        &c,
+        &coll,
+        &CustomMediaDraft { title: "S1".into(), kind: "season".into(), ..book_draft() }
+    )
+    .is_err());
+
+    // seasons can't be put in collections through any path
+    let show = media::add_custom(&c, &CustomMediaDraft { title: "Show".into(), kind: "tv".into(), ..book_draft() }).unwrap();
+    let season = links::add_season(&c, &show, None, None, Some(8), None, None).unwrap();
+    assert!(links::create_collection_with_child(&c, "Bad", &season).is_err());
+    assert!(links::link_child(&c, &coll, &season, "collection", None, None).is_err());
+}
+
+#[test]
+fn custom_seasons_structure_and_removal() {
+    let c = conn();
+    let show = media::add_custom(
+        &c,
+        &CustomMediaDraft {
+            title: "My Show".into(),
+            kind: "tv".into(),
+            year: Some(2024),
+            total: None,
+            unit: None,
+            cover: None,
+            overview: None,
+            genres: vec![],
+        },
+    )
+    .unwrap();
+
+    // auto-numbered season 1
+    let s1 = links::add_season(&c, &show, None, Some("  Pilot Season  ".into()), Some(6), Some(2024), None).unwrap();
+    let d = library::detail(&c, &show).unwrap();
+    assert_eq!(d.children.len(), 1);
+    let ch = &d.children[0];
+    assert_eq!(ch.id, s1);
+    assert_eq!(ch.title, "Pilot Season");
+    assert_eq!(ch.season, Some(1));
+    assert_eq!(ch.total, Some(6));
+    assert_eq!(ch.source, "custom");
+    assert!(!ch.done);
+    assert!(ch.current);
+    // no explicit media total: the rolled-up total comes from the seasons
+    assert_eq!(d.progress.as_ref().unwrap().total, Some(6));
+
+    // season 2 auto-numbered, default title
+    let s2 = links::add_season(&c, &show, None, None, Some(4), None, None).unwrap();
+    let d = library::detail(&c, &show).unwrap();
+    assert_eq!(d.children.len(), 2);
+    let ch2 = d.children.iter().find(|x| x.id == s2).unwrap();
+    assert_eq!(ch2.title, "Season 2");
+    assert_eq!(ch2.season, Some(2));
+    assert_eq!(d.progress.as_ref().unwrap().total, Some(10));
+    assert_eq!(d.media.extra.len(), 0);
+
+    // validation
+    assert!(links::add_season(&c, &show, Some(1), None, Some(3), None, None).is_err(), "duplicate season number");
+    assert!(links::add_season(&c, &show, Some(0), None, Some(3), None, None).is_err());
+    assert!(links::add_season(&c, &show, None, None, Some(0), None, None).is_err());
+    assert!(links::add_season(&c, &show, None, None, Some(3), Some(10000), None).is_err());
+    assert!(links::add_season(&c, &show, None, None, Some(3), None, Some("ftp://x".into())).is_err());
+    assert!(links::add_season(&c, &s1, None, None, Some(3), None, None).is_err(), "seasons can't have seasons");
+    assert!(links::add_season(&c, "missing", None, None, None, None, None).is_err());
+
+    // progress through the custom seasons works like a TMDB show
+    progress::set_status(&c, &show, "active").unwrap();
+    let sid = library::detail(&c, &show).unwrap().session.unwrap().id;
+    progress::log_progress(&c, &sid, 6, Some(1), None, None).unwrap();
+    let d = library::detail(&c, &show).unwrap();
+    assert_eq!(d.session.as_ref().unwrap().position_season, Some(2));
+    assert_eq!(d.progress.as_ref().unwrap().watched, 6);
+    progress::log_progress(&c, &sid, 4, Some(2), None, None).unwrap();
+    let d = library::detail(&c, &show).unwrap();
+    assert_eq!(d.entry.as_ref().unwrap().status, "completed");
+    assert_eq!(d.progress.as_ref().unwrap().percent, 100.0);
+    assert!(d.children.iter().all(|x| x.done));
+
+    // removing a locally added season deletes the orphan season row
+    links::unlink_child(&c, &show, &s1, "structure").unwrap();
+    assert!(media::get_media(&c, &s1).unwrap().is_none());
+    let d = library::detail(&c, &show).unwrap();
+    assert_eq!(d.children.len(), 1);
+    assert_eq!(d.children[0].id, s2);
+    assert!(links::unlink_child(&c, &show, &s1, "structure").is_err());
+
+    // API-provided seasons can't be removed locally (only via Reset to imported data)
+    let tv = media::upsert_draft(&c, &tv_draft()).unwrap();
+    let api_season = format!("{}:s1", tv.id);
+    assert!(links::add_season(&c, &tv.id, None, None, None, None, None).is_ok(), "auto number continues after API seasons");
+    let err = links::unlink_child(&c, &tv.id, &api_season, "structure").unwrap_err();
+    assert!(err.contains("Only locally added seasons"), "unexpected: {err}");
+}
