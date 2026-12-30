@@ -16,10 +16,14 @@
   let selected = $state("");
   let busy = $state(false);
   let confirmDelete = $state(false);
+  let dragMediaId = $state<string | null>(null);
+  let dragOverMediaId = $state<string | null>(null);
+  let reorderBusy = $state(false);
 
   const available = $derived(
     libraryCards.filter((c) => !(detail?.items ?? []).some((i) => i.id === c.id)),
   );
+  const isRanked = $derived(detail?.list.ranked ?? false);
 
   async function load() {
     try {
@@ -84,6 +88,76 @@
     }
   }
 
+  function cellClass(card: Card): string {
+    let cls = "cell";
+    if (isRanked) cls += " ranked reorderable";
+    if (dragMediaId === card.id) cls += " dragging";
+    if (dragOverMediaId === card.id) cls += " drag-over";
+    return cls;
+  }
+
+  function startDrag(e: DragEvent, mediaId: string) {
+    if (!isRanked || reorderBusy) {
+      e.preventDefault();
+      return;
+    }
+    dragMediaId = mediaId;
+    dragOverMediaId = null;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", mediaId);
+    }
+  }
+
+  function overCard(e: DragEvent, mediaId: string) {
+    if (!dragMediaId || dragMediaId === mediaId || reorderBusy) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    dragOverMediaId = mediaId;
+  }
+
+  function leaveCard(mediaId: string) {
+    if (dragOverMediaId === mediaId) dragOverMediaId = null;
+  }
+
+  async function dropCard(e: DragEvent, targetId: string) {
+    e.preventDefault();
+    const sourceId = dragMediaId;
+    dragMediaId = null;
+    dragOverMediaId = null;
+    if (!sourceId || sourceId === targetId || reorderBusy) return;
+    await moveItem(sourceId, targetId);
+  }
+
+  function endDrag() {
+    dragMediaId = null;
+    dragOverMediaId = null;
+  }
+
+  async function moveItem(sourceId: string, targetId: string) {
+    if (!detail || reorderBusy) return;
+    const items = detail.items;
+    const ids = items.map((c) => c.id);
+    const from = ids.indexOf(sourceId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(from, 1);
+    nextIds.splice(to, 0, moved);
+    const byId = new Map(items.map((c) => [c.id, c]));
+    detail = { ...detail, items: nextIds.map((id) => byId.get(id)!).filter(Boolean) };
+    reorderBusy = true;
+    try {
+      await api.reorderList(listId, nextIds);
+      await load();
+    } catch (e) {
+      toastError(e);
+      await load();
+    } finally {
+      reorderBusy = false;
+    }
+  }
+
   async function removeList() {
     if (busy) return;
     busy = true;
@@ -118,6 +192,9 @@
         {#if detail.list.description}<p class="desc">{detail.list.description}</p>{/if}
         <div class="muted text-sm mt-1">
           {detail.items.length} item{detail.items.length === 1 ? "" : "s"} · updated {fmtDate(detail.list.updatedAt)}
+          {#if isRanked && detail.items.length > 1}
+            <span> · drag items to change their rank</span>
+          {/if}
         </div>
       </div>
       <div class="head-actions">
@@ -153,8 +230,20 @@
       </div>
     {:else}
       <div class="grid">
-        {#each detail.items as card (card.id)}
-          <div class="cell">
+        {#each detail.items as card, idx (card.id)}
+          <div
+            role="listitem"
+            class={cellClass(card)}
+            draggable={isRanked}
+            ondragstart={(e: DragEvent) => startDrag(e, card.id)}
+            ondragover={(e: DragEvent) => overCard(e, card.id)}
+            ondragleave={() => leaveCard(card.id)}
+            ondrop={(e: DragEvent) => dropCard(e, card.id)}
+            ondragend={endDrag}
+          >
+            {#if isRanked}
+              <span class="rank" aria-label={`Rank ${idx + 1}`}>{idx + 1}</span>
+            {/if}
             <MediaCard {card} />
             <button type="button" class="remove" aria-label={`Remove ${card.title} from list`} onclick={() => removeItem(card.id)}>
               <Icon name="x" size={14} />
@@ -174,7 +263,7 @@
     background: transparent;
     border: 0;
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 12px;
     font-weight: 600;
     padding: 0.2rem 0;
   }
@@ -190,22 +279,22 @@
     flex-wrap: wrap;
   }
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0;
   }
   .ranked-pill {
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     color: var(--accent);
-    background: rgba(245, 165, 36, 0.13);
+    background: rgba(var(--accent-rgb), 0.13);
     border-radius: 999px;
     padding: 0.15rem 0.55rem;
   }
   .desc {
     color: var(--muted);
-    font-size: 14px;
+    font-size: 12.5px;
     margin: 0.45rem 0 0;
     max-width: 62ch;
     line-height: 1.5;
@@ -232,7 +321,7 @@
   .add-select {
     flex: 1;
     min-width: 180px;
-    font-size: 14px;
+    font-size: 12.5px;
     padding-top: 0.55rem;
     padding-bottom: 0.55rem;
     background-color: var(--panel-2);
@@ -240,28 +329,56 @@
   }
   .add-row .btn-amber {
     padding: 0.55rem 0.95rem;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 1.35rem 0.9rem;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    align-items: start;
+    row-gap: 30px;
+    column-gap: 0.9rem;
     margin-top: 1.3rem;
   }
-  @media (min-width: 560px) {
+  @media (max-width: 520px) {
     .grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-  }
-  @media (min-width: 1024px) {
-    .grid {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 1.6rem 1.15rem;
+      grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+      row-gap: 26px;
+      column-gap: 0.75rem;
     }
   }
   .cell {
     position: relative;
     min-width: 0;
+  }
+  .cell.reorderable {
+    cursor: grab;
+    border-radius: 14px;
+  }
+  .cell.dragging {
+    opacity: 0.45;
+  }
+  .cell.drag-over {
+    outline: 2px dashed rgba(var(--accent-rgb), 0.7);
+    outline-offset: 4px;
+  }
+  .rank {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 2;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 0.4rem;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    background: rgba(15, 17, 21, 0.82);
+    color: var(--accent-soft);
+    font-size: 12px;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    backdrop-filter: blur(4px);
+    pointer-events: none;
   }
   .remove {
     position: absolute;
@@ -281,6 +398,10 @@
       background 0.15s ease;
     backdrop-filter: blur(4px);
     z-index: 2;
+  }
+  .cell.ranked .remove {
+    left: auto;
+    right: 6px;
   }
   .cell:hover .remove,
   .remove:focus-visible {

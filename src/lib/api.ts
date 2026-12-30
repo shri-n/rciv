@@ -23,6 +23,8 @@ export const api = {
   linkChild: (parentId: string, childId: string, kind: string, position: number | null = null, chronoPosition: number | null = null) =>
     unwrap(commands.linkChild(parentId, childId, kind, position, chronoPosition)),
   unlinkChild: (parentId: string, childId: string, kind: string) => unwrap(commands.unlinkChild(parentId, childId, kind)),
+  reorderCollection: (parentId: string, childIds: string[]) =>
+    unwrap(commands.reorderCollection(parentId, childIds)),
   addSeason: (
     parentId: string,
     seasonNumber: number | null = null,
@@ -50,6 +52,7 @@ export const api = {
   deleteList: (listId: string) => unwrap(commands.deleteList(listId)),
   listDetail: (listId: string) => unwrap(commands.listDetail(listId)),
   addToList: (listId: string, mediaId: string) => unwrap(commands.addToList(listId, mediaId)),
+  reorderList: (listId: string, mediaIds: string[]) => unwrap(commands.reorderList(listId, mediaIds)),
   removeFromList: (listId: string, mediaId: string) => unwrap(commands.removeFromList(listId, mediaId)),
   listGoals: (year: number) => unwrap(commands.listGoals(year)),
   setGoal: (kind: string, year: number, target: number) => unwrap(commands.setGoal(kind, year, target)),

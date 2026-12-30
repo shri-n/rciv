@@ -6,30 +6,11 @@
   import Icon from "$components/Icon.svelte";
   import Poster from "$components/Poster.svelte";
 
-  const kinds = [
-    { id: "all", label: "All" },
-    { id: "movie", label: "Movie" },
-    { id: "tv", label: "TV" },
-    { id: "anime", label: "Anime" },
-    { id: "manga", label: "Manga" },
-    { id: "book", label: "Book" },
-    { id: "game", label: "Game" },
-  ];
-
   const qs = $derived(router.querystring ?? "");
   const params = $derived(new URLSearchParams(qs));
   const query = $derived(params.get("q") ?? "");
   const kind = $derived(params.get("kind") ?? "all");
   const manualOpen = $derived(params.get("manual") === "1");
-
-  let qInput = $state("");
-  let lastQuery = "";
-  $effect(() => {
-    if (query !== lastQuery) {
-      lastQuery = query;
-      qInput = query;
-    }
-  });
 
   let hits = $state<SearchHit[]>([]);
   let loading = $state(false);
@@ -77,14 +58,6 @@
     if (opts.manual ?? manualOpen) p.set("manual", "1");
     const s = p.toString();
     push(s ? `/search?${s}` : "/search");
-  }
-
-  function submit() {
-    navigate({ q: qInput });
-  }
-
-  function setKind(k: string) {
-    navigate({ k, q: qInput });
   }
 
   async function add(hit: SearchHit) {
@@ -156,30 +129,6 @@
 <div class="fade-up">
   <h1 class="page-title">Search</h1>
 
-  <form class="search-row" onsubmit={(e) => { e.preventDefault(); submit(); }}>
-    <div class="big-search">
-      <Icon name="search" size={19} class="absolute left-[15px] text-[var(--muted)] pointer-events-none" />
-      <input
-        class="big-input"
-        type="text"
-        bind:value={qInput}
-        placeholder="Search titles… (movies, TV, anime, manga, books, games)"
-        aria-label="Search titles"
-        autocomplete="off"
-        spellcheck="false"
-      />
-    </div>
-    <button type="submit" class="btn-amber">Search</button>
-  </form>
-
-  <div class="chips-row">
-    {#each kinds as k}
-      <button type="button" class={kind === k.id ? "chip active" : "chip"} onclick={() => setKind(k.id)}>
-        {k.label}
-      </button>
-    {/each}
-  </div>
-
   {#if loading}
     <div class="state muted"><span class="spinner"></span> Searching…</div>
   {:else if error}
@@ -205,7 +154,7 @@
       {#each hits as hit (hit.mediaId)}
         <div class="result panel">
           <button type="button" class="poster-btn" onclick={() => open(hit)} aria-label={hit.title}>
-            <Poster cover={hit.cover} title={hit.title} class="rounded-xl w-[60px] h-[88px]" />
+            <Poster cover={hit.cover} title={hit.title} type={hit.type} class="rounded-xl w-[60px] h-[88px]" />
           </button>
           <div class="min-w-0 flex-1">
             <button type="button" class="hit-title" onclick={() => open(hit)}>
@@ -321,45 +270,10 @@
 
 <style>
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0 0 1rem;
-  }
-  .search-row {
-    display: flex;
-    gap: 0.6rem;
-    align-items: stretch;
-  }
-  .big-search {
-    position: relative;
-    flex: 1;
-    display: flex;
-    align-items: center;
-  }
-  .big-input {
-    width: 100%;
-    height: 48px;
-    padding: 0 1rem 0 2.75rem;
-    border-radius: 14px;
-    background: var(--panel);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    color: var(--text);
-    font-size: 15px;
-    outline: none;
-    transition: border-color 0.15s ease;
-  }
-  .big-input::placeholder {
-    color: var(--dim);
-  }
-  .big-input:focus {
-    border-color: rgba(245, 165, 36, 0.55);
-  }
-  .chips-row {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-top: 0.9rem;
   }
   .state {
     display: flex;
@@ -369,7 +283,7 @@
     margin-top: 1.1rem;
     background: var(--panel);
     border-radius: var(--radius-lg);
-    font-size: 14px;
+    font-size: 12.5px;
   }
   .spinner {
     width: 15px;
@@ -385,7 +299,7 @@
     border: 1px solid rgba(248, 113, 113, 0.2);
   }
   .result-count {
-    font-size: 13px;
+    font-size: 11.5px;
     margin: 1.1rem 0 0.55rem;
   }
   .results {
@@ -411,7 +325,7 @@
     border: 0;
     padding: 0;
     color: var(--text);
-    font-size: 16px;
+    font-size: 14px;
     font-weight: 700;
     text-align: left;
     line-height: 1.25;
@@ -422,7 +336,7 @@
   .year {
     color: var(--muted);
     font-weight: 500;
-    font-size: 13px;
+    font-size: 11.5px;
     margin-left: 0.4rem;
   }
   .hit-badges {
@@ -431,7 +345,7 @@
     align-items: center;
     gap: 0.5rem;
     margin-top: 0.35rem;
-    font-size: 12px;
+    font-size: 10.5px;
   }
   .badge {
     background: var(--chip);
@@ -450,7 +364,7 @@
   }
   .hit-overview {
     color: var(--muted);
-    font-size: 13px;
+    font-size: 11.5px;
     line-height: 1.45;
     margin: 0.45rem 0 0;
   }
@@ -460,11 +374,11 @@
   .hit-action .btn-amber,
   .hit-action .btn-ghost {
     padding: 0.55rem 0.9rem;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .in-lib {
     color: #7dd3c0;
-    background: rgba(55, 179, 154, 0.12);
+    background: rgba(var(--teal-rgb), 0.12);
   }
   .hint-grid {
     display: grid;
@@ -481,12 +395,12 @@
     padding: 1rem 1.1rem;
   }
   .hint h3 {
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 700;
     margin: 0 0 0.25rem;
   }
   .hint p {
-    font-size: 13px;
+    font-size: 11.5px;
     color: var(--muted);
     margin: 0;
     line-height: 1.45;
@@ -501,7 +415,7 @@
     background: transparent;
     border: 0;
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 12px;
     font-weight: 600;
     padding: 0.25rem 0;
   }
@@ -516,12 +430,12 @@
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
-    font-size: 12.5px;
+    font-size: 11px;
     color: var(--muted);
     font-weight: 600;
   }
   .field .input-dark {
-    font-size: 14px;
+    font-size: 12.5px;
   }
   @media (max-width: 639px) {
     .result {

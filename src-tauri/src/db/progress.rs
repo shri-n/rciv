@@ -778,5 +778,20 @@ pub fn delete_entry(conn: &Connection, media_id: &str) -> Result<(), String> {
         params![now, entry_id],
     )
     .map_err(|e| e.to_string())?;
+    // remove the item from any user collections it belongs to
+    conn.execute(
+        "UPDATE entries SET updated_at = ?1 WHERE deleted_at IS NULL AND media_id IN (
+           SELECT parent_id FROM edges
+           WHERE child_id = ?2 AND kind = 'collection' AND deleted_at IS NULL
+         )",
+        params![now, media_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE edges SET deleted_at = ?1, updated_at = ?1
+         WHERE child_id = ?2 AND kind = 'collection' AND deleted_at IS NULL",
+        params![now, media_id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -26,17 +26,17 @@
   .code {
     color: var(--accent);
     font-weight: 800;
-    font-size: 13px;
+    font-size: 11.5px;
     letter-spacing: 0.15em;
     margin: 0 0 0.5rem;
   }
   h1 {
-    font-size: 22px;
+    font-size: 19.5px;
     font-weight: 800;
     margin: 0 0 0.4rem;
   }
   p.muted {
     margin: 0;
-    font-size: 14px;
+    font-size: 12.5px;
   }
 </style>

@@ -297,35 +297,6 @@ fn quick_log(unit: Option<&str>) -> (&'static str, i64, String) {
 pub fn home(conn: &Connection) -> Result<HomeView, String> {
     let snapshots = snapshot_cards(conn)?;
 
-    // latest event activity per entry for ordering Continue
-    let mut activity: HashMap<String, i64> = HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT s.entry_id, MAX(ev.at) FROM events ev
-                 JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
-                 WHERE ev.deleted_at IS NULL GROUP BY s.entry_id",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))
-            .map_err(|e| e.to_string())?;
-        for row in rows {
-            if let Ok((eid, at)) = row {
-                activity.insert(eid, at.unwrap_or(0));
-            }
-        }
-    }
-    let entry_by_media: HashMap<String, String> = {
-        let mut stmt = conn
-            .prepare("SELECT media_id, id FROM entries WHERE deleted_at IS NULL")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| e.to_string())?;
-        rows.filter_map(|r| r.ok()).collect()
-    };
-
     let mut continue_items: Vec<ContinueItem> = Vec::new();
     for snap in &snapshots {
         if snap.card.status != "active" {
@@ -354,10 +325,13 @@ pub fn home(conn: &Connection) -> Result<HomeView, String> {
             next_label,
         });
     }
+    // Keep Continue in the order titles were added so logging progress does not
+    // make cards jump around on the home screen.
     continue_items.sort_by(|a, b| {
-        let ea = entry_by_media.get(&a.card.id).and_then(|e| activity.get(e)).copied().unwrap_or(0);
-        let eb = entry_by_media.get(&b.card.id).and_then(|e| activity.get(e)).copied().unwrap_or(0);
-        eb.cmp(&ea).then_with(|| a.card.title.cmp(&b.card.title))
+        a.card
+            .added_at
+            .cmp(&b.card.added_at)
+            .then_with(|| a.card.title.cmp(&b.card.title))
     });
     continue_items.truncate(12);
 
@@ -514,30 +488,75 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
     // timeline events
     let mut events: Vec<EventInfo> = Vec::new();
     if let Some(eid) = &entry_id {
-        let mut stmt = conn
-            .prepare(
-                "SELECT ev.id, ev.session_id, ev.type, ev.value, ev.season, COALESCE(ev.unit, ?2), ev.note, ev.at
-                 FROM events ev JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
-                 WHERE s.entry_id = ?1 AND ev.deleted_at IS NULL
-                 ORDER BY ev.at ASC, ev.rowid ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![eid, media.unit], |r| {
-                Ok(EventInfo {
-                    id: r.get(0)?,
-                    session_id: r.get(1)?,
-                    kind: r.get(2)?,
-                    value: r.get(3)?,
-                    season: r.get(4)?,
-                    unit: r.get(5)?,
-                    note: r.get(6)?,
-                    at: r.get(7)?,
+        if media.kind == "collection" {
+            let mut stmt = conn
+                .prepare(
+                    // Recursively gather collection descendants and merge their child events.
+                    "WITH RECURSIVE descendants(id) AS (
+                       SELECT g.child_id FROM edges g
+                       WHERE g.parent_id = ?1 AND g.kind = 'collection' AND g.deleted_at IS NULL
+                       UNION
+                       SELECT g.child_id FROM edges g
+                         JOIN descendants d ON g.parent_id = d.id
+                       WHERE g.kind = 'collection' AND g.deleted_at IS NULL
+                     )
+                     SELECT ev.id, ev.session_id, ev.type, ev.value, ev.season,
+                            COALESCE(ev.unit, m.unit), ev.note, ev.at,
+                            CASE WHEN e.id = ?2 THEN NULL ELSE m.title END
+                     FROM events ev
+                     JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
+                     JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
+                     JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
+                     WHERE ev.deleted_at IS NULL
+                       AND (e.id = ?2 OR e.media_id IN (SELECT id FROM descendants))
+                     ORDER BY ev.at ASC, ev.rowid ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![media.id, eid], |r| {
+                    Ok(EventInfo {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        kind: r.get(2)?,
+                        value: r.get(3)?,
+                        season: r.get(4)?,
+                        unit: r.get(5)?,
+                        note: r.get(6)?,
+                        at: r.get(7)?,
+                        media_title: r.get(8)?,
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?;
-        for row in rows {
-            events.push(row.map_err(|e| e.to_string())?);
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                events.push(row.map_err(|e| e.to_string())?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT ev.id, ev.session_id, ev.type, ev.value, ev.season, COALESCE(ev.unit, ?2), ev.note, ev.at
+                     FROM events ev JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
+                     WHERE s.entry_id = ?1 AND ev.deleted_at IS NULL
+                     ORDER BY ev.at ASC, ev.rowid ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![eid, media.unit], |r| {
+                    Ok(EventInfo {
+                        id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        kind: r.get(2)?,
+                        value: r.get(3)?,
+                        season: r.get(4)?,
+                        unit: r.get(5)?,
+                        note: r.get(6)?,
+                        at: r.get(7)?,
+                        media_title: None,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                events.push(row.map_err(|e| e.to_string())?);
+            }
         }
     }
 

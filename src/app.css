@@ -35,16 +35,22 @@
   --noise: 0;
 }
 
-:root {
+:root,
+:root[data-theme="amber"] {
   --bg: #0f1115;
   --panel: #191c22;
   --panel-2: #20242c;
   --chip: #232830;
   --chip-hover: #2c323c;
+  --sidebar: #121419;
   --accent: #f5a524;
   --accent-soft: #f7b955;
+  --accent-rgb: 245, 165, 36;
+  --on-accent: #17110a;
   --teal: #37b39a;
+  --teal-rgb: 55, 179, 154;
   --text: #f2f4f7;
+  --text-soft: #cfd5de;
   --muted: #8b93a1;
   --dim: #646c7a;
   --line: #2a303a;
@@ -53,9 +59,98 @@
   --radius-md: 14px;
 }
 
+:root[data-theme="cyan"] {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --panel-2: #1d242d;
+  --chip: #202833;
+  --chip-hover: #2a3442;
+  --sidebar: #0a0e13;
+  --accent: #38bdf8;
+  --accent-soft: #67cdf9;
+  --accent-rgb: 56, 189, 248;
+  --on-accent: #06131b;
+  --teal: #2dd4bf;
+  --teal-rgb: 45, 212, 191;
+  --text: #f0f6fc;
+  --text-soft: #c9d4df;
+  --muted: #8b949e;
+  --dim: #667180;
+  --line: #2a3442;
+  --danger: #f87171;
+}
+
+:root[data-theme="terracotta"] {
+  --bg: #111010;
+  --panel: #1b1918;
+  --panel-2: #23201e;
+  --chip: #272321;
+  --chip-hover: #332d2a;
+  --sidebar: #0d0c0b;
+  --accent: #e07a5f;
+  --accent-soft: #e9947d;
+  --accent-rgb: 224, 122, 95;
+  --on-accent: #1b0e0a;
+  --teal: #7fae9f;
+  --teal-rgb: 127, 174, 159;
+  --text: #f5f2ee;
+  --text-soft: #d9d4ce;
+  --muted: #a39e98;
+  --dim: #77716b;
+  --line: #332e2b;
+  --danger: #f87171;
+}
+
+:root[data-theme="forest"] {
+  --bg: #0c1210;
+  --panel: #141e1b;
+  --panel-2: #1a2723;
+  --chip: #1d2b27;
+  --chip-hover: #263731;
+  --sidebar: #090e0c;
+  --accent: #34d399;
+  --accent-soft: #5fe0ae;
+  --accent-rgb: 52, 211, 153;
+  --on-accent: #06150f;
+  --teal: #7fb7a3;
+  --teal-rgb: 127, 183, 163;
+  --text: #edf4f1;
+  --text-soft: #d4e0db;
+  --muted: #8fa39b;
+  --dim: #65766f;
+  --line: #24342f;
+  --danger: #f87171;
+}
+
+:root[data-theme="violet"] {
+  --bg: #101014;
+  --panel: #191922;
+  --panel-2: #20202c;
+  --chip: #252533;
+  --chip-hover: #303042;
+  --sidebar: #0c0c10;
+  --accent: #a78bfa;
+  --accent-soft: #bea9ff;
+  --accent-rgb: 167, 139, 250;
+  --on-accent: #140f24;
+  --teal: #5eead4;
+  --teal-rgb: 94, 234, 212;
+  --text: #f4f4f8;
+  --text-soft: #d9d8e8;
+  --muted: #9a99ad;
+  --dim: #6d6c80;
+  --line: #2d2d3d;
+  --danger: #f87171;
+}
+
+html {
+  font-size: 15px;
+}
+
 html,
 body {
   height: 100%;
+  width: 100%;
 }
 
 body {
@@ -63,8 +158,8 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family:
+    "Inter Variable",
     Inter,
-    "Inter var",
     ui-sans-serif,
     system-ui,
     -apple-system,
@@ -73,6 +168,7 @@ body {
     "Helvetica Neue",
     Arial,
     sans-serif;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overscroll-behavior: none;
@@ -87,23 +183,24 @@ select {
 
 #app {
   height: 100%;
+  width: 100%;
 }
 
 ::selection {
-  background: rgba(245, 165, 36, 0.35);
+  background: rgba(var(--accent-rgb), 0.35);
 }
 
 /* scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #2c323c transparent;
+  scrollbar-color: var(--chip-hover) transparent;
 }
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 *::-webkit-scrollbar-thumb {
-  background: #2c323c;
+  background: var(--chip-hover);
   border-radius: 999px;
   border: 3px solid transparent;
   background-clip: content-box;
@@ -125,7 +222,7 @@ button {
   gap: 0.45rem;
   border-radius: 999px;
   background: var(--chip);
-  color: #d6dae1;
+  color: var(--text-soft);
   padding: 0.5rem 0.95rem;
   font-size: 0.9rem;
   font-weight: 500;
@@ -144,7 +241,7 @@ button {
 }
 .chip.active {
   background: var(--accent);
-  color: #17110a;
+  color: var(--on-accent);
   font-weight: 650;
 }
 .chip.ghost {
@@ -161,7 +258,7 @@ button {
   justify-content: center;
   gap: 0.4rem;
   background: var(--accent);
-  color: #17110a;
+  color: var(--on-accent);
   font-weight: 700;
   border-radius: 14px;
   padding: 0.65rem 1.05rem;
@@ -187,7 +284,7 @@ button {
   justify-content: center;
   gap: 0.4rem;
   background: var(--chip);
-  color: #e4e8ee;
+  color: var(--text-soft);
   font-weight: 600;
   border-radius: 14px;
   padding: 0.65rem 1.05rem;
@@ -227,8 +324,8 @@ button {
   color: var(--dim);
 }
 .input-dark:focus {
-  border-color: rgba(245, 165, 36, 0.55);
-  box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.12);
+  border-color: rgba(var(--accent-rgb), 0.55);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.12);
 }
 
 select.input-dark {
@@ -241,20 +338,27 @@ select.input-dark {
 }
 
 .tab-pill {
-  background: var(--chip);
-  color: #d6dae1;
-  border-radius: 999px;
-  padding: 0.55rem 1.1rem;
-  font-weight: 600;
-  font-size: 0.95rem;
-  transition: background 0.15s ease;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 0.45rem 0.85rem;
+  font-weight: 550;
+  font-size: 0.9rem;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
 }
 .tab-pill:hover {
-  background: var(--chip-hover);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
 }
 .tab-pill.active {
-  background: var(--accent);
-  color: #17110a;
+  background: rgba(var(--accent-rgb), 0.15);
+  border-color: rgba(var(--accent-rgb), 0.3);
+  color: var(--accent-soft);
+  font-weight: 650;
 }
 
 .line-clamp-2 {

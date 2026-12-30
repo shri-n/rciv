@@ -3,11 +3,30 @@
   import { routes } from "./routes";
   import ToastHost from "./components/ToastHost.svelte";
   import Icon from "./components/Icon.svelte";
+  import { trackRoute } from "$lib/nav.svelte";
+  import { THEMES, setTheme, themeState } from "$lib/theme.svelte";
 
   let searchText = $state("");
+  let searchKind = $state("all");
   let searchInput = $state<HTMLInputElement | null>(null);
   let mainEl = $state<HTMLElement | null>(null);
   const path = $derived(router.location);
+
+  $effect(() => {
+    const loc = path;
+    const qs = router.querystring ?? "";
+    trackRoute(qs ? `${loc}?${qs}` : loc);
+  });
+
+  const kinds = [
+    { id: "all", label: "All" },
+    { id: "movie", label: "Movies" },
+    { id: "tv", label: "TV Shows" },
+    { id: "anime", label: "Anime" },
+    { id: "manga", label: "Manga" },
+    { id: "book", label: "Books" },
+    { id: "game", label: "Games" },
+  ];
 
   const navItems = [
     { href: "/", label: "Home", icon: "home" },
@@ -22,13 +41,39 @@
     return path === href || path.startsWith(href + "/");
   }
 
+  function buildSearchUrl(q: string, k: string, manual = false): string {
+    const p = new URLSearchParams();
+    if (q.trim()) p.set("q", q.trim());
+    if (k !== "all") p.set("kind", k);
+    if (manual) p.set("manual", "1");
+    return p.toString() ? `/search?${p.toString()}` : "/search";
+  }
+
   function submitSearch() {
     const q = searchText.trim();
     if (!q) return;
-    push(`/search?q=${encodeURIComponent(q)}`);
-    searchText = "";
+    push(buildSearchUrl(q, searchKind));
     searchInput?.blur();
   }
+
+  function setSearchKind(k: string) {
+    searchKind = k;
+    if (path !== "/search") return;
+    const params = new URLSearchParams(router.querystring ?? "");
+    const q = searchText.trim() || (params.get("q") ?? "");
+    if (!q) return;
+    push(buildSearchUrl(q, k, params.get("manual") === "1"));
+  }
+
+  $effect(() => {
+    // keep the global search box and type filter in sync with the search URL
+    const location = path;
+    const qs = router.querystring ?? "";
+    if (location !== "/search") return;
+    const params = new URLSearchParams(qs);
+    searchText = params.get("q") ?? "";
+    searchKind = params.get("kind") ?? "all";
+  });
 
   function onWindowKey(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -55,21 +100,6 @@
   <aside class="sidebar">
     <button type="button" class="brand" onclick={() => push("/")}>rciv</button>
 
-    <form class="search-form" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
-      <Icon name="search" size={17} class="absolute left-[10px] text-[var(--muted)] pointer-events-none" />
-      <input
-        bind:this={searchInput}
-        bind:value={searchText}
-        class="search-input"
-        type="text"
-        placeholder="Search movies, anime…"
-        aria-label="Search"
-        autocomplete="off"
-        spellcheck="false"
-      />
-      <kbd>Ctrl K</kbd>
-    </form>
-
     <nav class="side-nav" aria-label="Main">
       {#each navItems as item}
         <button type="button" class={isActive(item.href) ? "nav-item active" : "nav-item"} onclick={() => push(item.href)}>
@@ -82,6 +112,28 @@
         <Icon name="settings" size={19} />
         <span>Import / Export</span>
       </button>
+      <div class="nav-sep"></div>
+      <div class="themes" role="group" aria-label="Theme">
+        <div class="themes-title">Themes</div>
+        {#each THEMES as t (t.id)}
+          <button
+            type="button"
+            class={themeState.id === t.id ? "theme-item active" : "theme-item"}
+            onclick={() => setTheme(t.id)}
+            title={t.description}
+            aria-pressed={themeState.id === t.id}
+          >
+            <span
+              class="theme-swatch"
+              style:background={`linear-gradient(135deg, ${t.bg} 0 42%, ${t.panel} 42% 70%, ${t.accent} 70%)`}
+            ></span>
+            <span class="theme-name">{t.name}</span>
+            {#if themeState.id === t.id}
+              <span class="theme-check"><Icon name="check" size={13} /></span>
+            {/if}
+          </button>
+        {/each}
+      </div>
     </nav>
 
     <div class="side-foot">
@@ -95,20 +147,36 @@
 
   <!-- Mobile / main column -->
   <div class="main-col">
-    <header class="mobile-head">
-      <button type="button" class="brand small" onclick={() => push("/")}>rciv</button>
-      <form class="search-form mobile" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
-        <Icon name="search" size={17} class="absolute left-[10px] text-[var(--muted)] pointer-events-none" />
-        <input
-          bind:value={searchText}
-          class="search-input"
-          type="text"
-          placeholder="Search movies, anime…"
-          aria-label="Search"
-          autocomplete="off"
-          spellcheck="false"
-        />
-      </form>
+    <header class="top-head">
+      <button type="button" class="brand small mobile-brand" onclick={() => push("/")}>rciv</button>
+      <div class="search-area">
+        <form class="search-form" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
+          <Icon name="search" size={19} class="absolute left-[13px] text-[var(--muted)] pointer-events-none" />
+          <input
+            bind:this={searchInput}
+            bind:value={searchText}
+            class="search-input"
+            type="text"
+            placeholder="Search movies, TV shows, anime…"
+            aria-label="Search"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <kbd>Ctrl K</kbd>
+        </form>
+        <div class="kind-chips" role="group" aria-label="Search type">
+          {#each kinds as k}
+            <button
+              type="button"
+              class={searchKind === k.id ? "chip active" : "chip"}
+              aria-pressed={searchKind === k.id}
+              onclick={() => setSearchKind(k.id)}
+            >
+              {k.label}
+            </button>
+          {/each}
+        </div>
+      </div>
     </header>
 
     <main class="main-scroll" bind:this={mainEl}>
@@ -145,13 +213,14 @@
     flex-direction: column;
     padding: 1.5rem 1.15rem 1.25rem;
     border-right: 1px solid rgba(255, 255, 255, 0.045);
-    background: #121419;
+    background: var(--sidebar);
+    overflow-y: auto;
   }
   .brand {
     background: transparent;
     border: 0;
     color: var(--accent);
-    font-size: 26px;
+    font-size: 23px;
     font-weight: 850;
     letter-spacing: -0.03em;
     padding: 0 0.45rem;
@@ -159,29 +228,25 @@
     line-height: 1;
   }
   .brand.small {
-    font-size: 22px;
+    font-size: 19.5px;
     padding: 0;
   }
   .search-form {
     position: relative;
     display: flex;
     align-items: center;
-    margin-top: 1.6rem;
+    flex: 1 1 360px;
+    max-width: 560px;
+    min-width: 240px;
     background: var(--panel);
     border: 1px solid rgba(255, 255, 255, 0.055);
-    border-radius: 13px;
-    padding: 0 0.65rem 0 2.25rem;
-    height: 42px;
+    border-radius: 14px;
+    padding: 0 0.75rem 0 2.5rem;
+    height: 46px;
     transition: border-color 0.15s ease;
   }
   .search-form:focus-within {
-    border-color: rgba(245, 165, 36, 0.5);
-  }
-  .search-form.mobile {
-    margin-top: 0;
-    flex: 1;
-    height: 40px;
-    padding-right: 0.4rem;
+    border-color: rgba(var(--accent-rgb), 0.5);
   }
   .search-input {
     flex: 1;
@@ -190,7 +255,7 @@
     border: 0;
     outline: none;
     color: var(--text);
-    font-size: 13.5px;
+    font-size: 13px;
     height: 100%;
   }
   .search-input::placeholder {
@@ -198,9 +263,9 @@
   }
   kbd {
     font-family: inherit;
-    font-size: 11px;
+    font-size: 10px;
     color: var(--dim);
-    background: #232830;
+    background: var(--chip);
     border-radius: 6px;
     padding: 2px 6px;
     white-space: nowrap;
@@ -220,7 +285,7 @@
     background: transparent;
     border: 0;
     color: #b9c0cb;
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 500;
     text-align: left;
     transition:
@@ -241,10 +306,69 @@
     background: rgba(255, 255, 255, 0.06);
     margin: 0.75rem 0.4rem;
   }
+  .themes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: 0 0.15rem;
+  }
+  .themes-title {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    padding: 0.1rem 0.55rem 0.35rem;
+  }
+  .theme-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.35rem 0.55rem;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 550;
+    text-align: left;
+    transition:
+      background 0.15s ease,
+      color 0.15s ease;
+  }
+  .theme-item:hover {
+    background: rgba(255, 255, 255, 0.045);
+    color: var(--text);
+  }
+  .theme-item.active {
+    background: var(--panel-2);
+    color: var(--text);
+    font-weight: 650;
+  }
+  .theme-swatch {
+    width: 15px;
+    height: 15px;
+    border-radius: 5px;
+    flex-shrink: 0;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  .theme-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .theme-check {
+    color: var(--accent);
+    display: inline-flex;
+    flex-shrink: 0;
+  }
   .side-foot {
     margin-top: auto;
     padding: 0 0.45rem;
-    font-size: 12.5px;
+    font-size: 11px;
     color: var(--muted);
   }
   .foot-line {
@@ -262,7 +386,7 @@
   .foot-sub {
     color: var(--dim);
     margin-top: 0.25rem;
-    font-size: 11.5px;
+    font-size: 10px;
   }
   .main-col {
     flex: 1;
@@ -271,12 +395,36 @@
     flex-direction: column;
     height: 100%;
   }
-  .mobile-head {
+  .top-head {
     display: flex;
     align-items: center;
     gap: 0.9rem;
     padding: 0.85rem 1rem 0.7rem;
     border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  }
+  .search-area {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+  .kind-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+  .kind-chips .chip {
+    padding: 0.42rem 0.82rem;
+    font-size: 0.85rem;
+  }
+  .mobile-brand {
+    align-self: flex-start;
+    padding-top: 0.55rem;
   }
   .main-scroll {
     flex: 1;
@@ -285,7 +433,7 @@
     -webkit-overflow-scrolling: touch;
   }
   .main-inner {
-    max-width: 1280px;
+    width: 100%;
     margin: 0 auto;
     padding: 1.15rem 1rem 2.5rem;
   }
@@ -294,7 +442,7 @@
     align-items: stretch;
     justify-content: space-around;
     border-top: 1px solid rgba(255, 255, 255, 0.07);
-    background: #121419;
+    background: var(--sidebar);
     padding: 0.4rem 0.25rem calc(0.4rem + env(safe-area-inset-bottom, 0px));
   }
   .bnav-item {
@@ -306,7 +454,7 @@
     background: transparent;
     border: 0;
     color: var(--muted);
-    font-size: 11.5px;
+    font-size: 10px;
     font-weight: 500;
     padding: 0.35rem 0;
     border-radius: 10px;
@@ -318,12 +466,18 @@
     .sidebar {
       display: flex;
     }
-    .mobile-head,
-    .bottom-nav {
+    .bottom-nav,
+    .mobile-brand {
       display: none;
     }
+    .top-head {
+      padding: 0.85rem 1.75rem 0.75rem;
+    }
+    .search-area {
+      width: 100%;
+    }
     .main-inner {
-      padding: 2rem 2.25rem 3rem;
+      padding: 1.35rem 1.75rem 2.5rem;
     }
   }
   @media (max-width: 767px) {

@@ -13,6 +13,7 @@ export const commands = {
 	resetMediaMetadata: (mediaId: string) => typedError<null, string>(__TAURI_INVOKE("reset_media_metadata", { mediaId })),
 	linkChild: (parentId: string, childId: string, kind: string, position: number | null, chronoPosition: number | null) => typedError<null, string>(__TAURI_INVOKE("link_child", { parentId, childId, kind, position, chronoPosition })),
 	unlinkChild: (parentId: string, childId: string, kind: string) => typedError<null, string>(__TAURI_INVOKE("unlink_child", { parentId, childId, kind })),
+	reorderCollection: (parentId: string, childIds: string[]) => typedError<null, string>(__TAURI_INVOKE("reorder_collection", { parentId, childIds })),
 	addSeason: (parentId: string, seasonNumber: number | null, title: string | null, episodes: number | null, year: number | null, cover: string | null) => typedError<string, string>(__TAURI_INVOKE("add_season", { parentId, seasonNumber, title, episodes, year, cover })),
 	createCollectionWithChild: (name: string, childId: string) => typedError<string, string>(__TAURI_INVOKE("create_collection_with_child", { name, childId })),
 	createCollectionChild: (parentId: string, draft: CustomMediaDraft) => typedError<string, string>(__TAURI_INVOKE("create_collection_child", { parentId, draft })),
@@ -32,6 +33,7 @@ export const commands = {
 	deleteList: (listId: string) => typedError<null, string>(__TAURI_INVOKE("delete_list", { listId })),
 	listDetail: (listId: string) => typedError<ListDetail, string>(__TAURI_INVOKE("list_detail", { listId })),
 	addToList: (listId: string, mediaId: string) => typedError<null, string>(__TAURI_INVOKE("add_to_list", { listId, mediaId })),
+	reorderList: (listId: string, mediaIds: string[]) => typedError<null, string>(__TAURI_INVOKE("reorder_list", { listId, mediaIds })),
 	removeFromList: (listId: string, mediaId: string) => typedError<null, string>(__TAURI_INVOKE("remove_from_list", { listId, mediaId })),
 	listGoals: (year: number) => typedError<GoalView[], string>(__TAURI_INVOKE("list_goals", { year })),
 	setGoal: (kind: string, year: number, target: number) => typedError<null, string>(__TAURI_INVOKE("set_goal", { kind, year, target })),
@@ -172,6 +174,8 @@ export type EventInfo = {
 	unit: string | null,
 	note: string | null,
 	at: number,
+	// For collection timelines: the child title the event belongs to.
+	mediaTitle: string | null,
 };
 
 export type Fact = {

@@ -64,11 +64,11 @@ export function statusLabel(status: string | null | undefined): string {
 export function statusColor(status: string | null | undefined): string {
   switch (status) {
     case "active":
-      return "var(--accent)";
-    case "completed":
-      return "var(--teal)";
+      return "#fb7a4a";
     case "paused":
-      return "#93c5fd";
+      return "#fbbf24";
+    case "completed":
+      return "#34d399";
     case "dropped":
       return "#f87171";
     default:
@@ -76,20 +76,55 @@ export function statusColor(status: string | null | undefined): string {
   }
 }
 
-const GRADIENTS: [string, string][] = [
-  ["#b7433a", "#5b1f1b"],
-  ["#3f9b8b", "#16443f"],
-  ["#d39134", "#6a4319"],
-  ["#4f7fd0", "#1d3565"],
-  ["#6f5cc9", "#2a2260"],
-  ["#b94d78", "#5a213c"],
-  ["#2f7a4a", "#123a22"],
-  ["#8a6a5a", "#43312a"],
-  ["#c27a3a", "#5b3616"],
-  ["#3f8f9e", "#173f47"],
-  ["#a44a4a", "#47201f"],
-  ["#5c8a3a", "#2a431a"],
-];
+// Subtle, desaturated placeholder tints keyed to media type and title hash so
+// missing art looks intentional without competing with real covers or the UI accent.
+const TYPE_GRADIENTS: Record<string, [string, string][]> = {
+  movie: [
+    ["#33415c", "#1a2130"],
+    ["#2f3b4d", "#181e29"],
+    ["#3a4558", "#1c222d"],
+  ],
+  tv: [
+    ["#2f4a48", "#182625"],
+    ["#35524d", "#1a2926"],
+    ["#2c4341", "#162322"],
+  ],
+  anime: [
+    ["#40385c", "#201c2f"],
+    ["#453a63", "#221e33"],
+    ["#383252", "#1c1930"],
+  ],
+  manga: [
+    ["#4a3445", "#251a23"],
+    ["#52374a", "#291b25"],
+    ["#44303f", "#231922"],
+  ],
+  book: [
+    ["#473c2f", "#241e18"],
+    ["#4d4032", "#271f19"],
+    ["#41372c", "#211b16"],
+  ],
+  game: [
+    ["#2f473b", "#18241e"],
+    ["#355044", "#1b2821"],
+    ["#2b4237", "#16201b"],
+  ],
+  comic: [
+    ["#4a3a30", "#251d18"],
+    ["#503e33", "#281f1a"],
+    ["#44352c", "#221a16"],
+  ],
+  collection: [
+    ["#3a3f4a", "#1c2028"],
+    ["#3f4552", "#20242c"],
+    ["#353a45", "#1a1e25"],
+  ],
+  default: [
+    ["#3a4150", "#1b1f27"],
+    ["#343b48", "#181b22"],
+    ["#404756", "#1f232c"],
+  ],
+};
 
 function hashString(s: string): number {
   let h = 2166136261;
@@ -100,8 +135,9 @@ function hashString(s: string): number {
   return h >>> 0;
 }
 
-export function gradientFor(title: string): string {
-  const [a, b] = GRADIENTS[hashString(title) % GRADIENTS.length];
+export function gradientFor(title: string, type?: string | null): string {
+  const palette = (type && TYPE_GRADIENTS[type]) || TYPE_GRADIENTS.default;
+  const [a, b] = palette[hashString(title) % palette.length];
   return `radial-gradient(120% 90% at 25% 15%, ${a} 0%, transparent 60%), linear-gradient(160deg, ${a} 0%, ${b} 100%)`;
 }
 

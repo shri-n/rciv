@@ -362,12 +362,23 @@ pub fn ensure_entry(conn: &Connection, media_id: &str) -> Result<String, String>
         .optional()
         .map_err(|e| e.to_string())?;
     match existing {
-        Some((id, _)) => {
-            conn.execute(
-                "UPDATE entries SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
-                params![now, id],
-            )
-            .map_err(|e| e.to_string())?;
+        Some((id, deleted_at)) => {
+            if deleted_at.is_some() {
+                // Re-adding a previously removed title starts a clean entry instead of
+                // resurrecting its old status, favorite flag or added date.
+                conn.execute(
+                    "UPDATE entries SET deleted_at = NULL, status = 'planned', status_override = 0,
+                       favorite = 0, added_at = ?1, updated_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                conn.execute(
+                    "UPDATE entries SET updated_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
             Ok(id)
         }
         None => {

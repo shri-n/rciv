@@ -196,6 +196,12 @@ pub fn unlink_child(db: State<'_, Db>, parent_id: String, child_id: String, kind
 
 #[tauri::command]
 #[specta::specta]
+pub fn reorder_collection(db: State<'_, Db>, parent_id: String, child_ids: Vec<String>) -> Result<(), String> {
+    with_conn(&db, |c| links::reorder_collection(c, &parent_id, &child_ids))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn add_season(
     db: State<'_, Db>,
     parent_id: String,
@@ -269,6 +275,12 @@ pub fn list_detail(db: State<'_, Db>, list_id: String) -> Result<ListDetail, Str
 #[specta::specta]
 pub fn add_to_list(db: State<'_, Db>, list_id: String, media_id: String) -> Result<(), String> {
     with_conn(&db, |c| lists::add_to_list(c, &list_id, &media_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn reorder_list(db: State<'_, Db>, list_id: String, media_ids: Vec<String>) -> Result<(), String> {
+    with_conn(&db, |c| lists::reorder_list(c, &list_id, &media_ids))
 }
 
 #[tauri::command]

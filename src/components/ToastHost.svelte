@@ -34,7 +34,7 @@
     display: flex;
     align-items: flex-start;
     gap: 0.6rem;
-    background: #232830;
+    background: var(--chip);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     padding: 0.7rem 0.8rem 0.7rem 0.9rem;

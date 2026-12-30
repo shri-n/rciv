@@ -92,7 +92,7 @@
                   <span class="d-wd">{fmtWeekday(it.at)}</span>
                 </div>
                 <button type="button" class="d-poster" onclick={() => open(it)} aria-label={it.title}>
-                  <Poster cover={it.cover} title={it.title} class="rounded-xl w-[46px] h-[66px]" />
+                  <Poster cover={it.cover} title={it.title} type={it.type} class="rounded-xl w-[46px] h-[66px]" />
                 </button>
                 <div class="min-w-0 flex-1">
                   <div class="d-top">
@@ -146,7 +146,7 @@
     flex-wrap: wrap;
   }
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0;
@@ -155,7 +155,7 @@
     margin-top: 1.6rem;
   }
   .month-heading {
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 700;
     color: var(--muted);
     letter-spacing: 0.01em;
@@ -183,12 +183,12 @@
     padding-top: 0.15rem;
   }
   .d-day {
-    font-size: 20px;
+    font-size: 17.5px;
     font-weight: 750;
     line-height: 1;
   }
   .d-wd {
-    font-size: 11px;
+    font-size: 10px;
     color: var(--muted);
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -212,7 +212,7 @@
     border: 0;
     padding: 0;
     color: var(--text);
-    font-size: 15.5px;
+    font-size: 13.5px;
     font-weight: 700;
     text-align: left;
   }
@@ -221,19 +221,19 @@
   }
   .d-year {
     color: var(--muted);
-    font-size: 13px;
+    font-size: 11.5px;
   }
   .rewatch {
-    font-size: 11.5px;
+    font-size: 10px;
     font-weight: 700;
     color: var(--accent);
-    background: rgba(245, 165, 36, 0.13);
+    background: rgba(var(--accent-rgb), 0.13);
     border-radius: 999px;
     padding: 0.1rem 0.5rem;
   }
   .d-review {
-    color: #cfd5de;
-    font-size: 14px;
+    color: var(--text-soft);
+    font-size: 12.5px;
     line-height: 1.5;
     margin: 0.45rem 0 0;
     white-space: pre-wrap;
@@ -257,7 +257,7 @@
     background: transparent;
     border: 0;
     color: var(--accent);
-    font-size: 12px;
+    font-size: 10.5px;
     font-weight: 600;
     padding: 0.2rem 0;
   }
@@ -266,7 +266,7 @@
     gap: 0.5rem;
     align-items: baseline;
     margin-top: 0.35rem;
-    font-size: 13px;
+    font-size: 11.5px;
   }
   .ev-type {
     color: var(--accent-soft);
@@ -277,7 +277,7 @@
   }
   .d-kind {
     flex-shrink: 0;
-    font-size: 12px;
+    font-size: 10.5px;
     color: var(--dim);
     padding-top: 0.2rem;
   }
@@ -297,7 +297,7 @@
     border-radius: 18px;
     display: grid;
     place-items: center;
-    background: rgba(245, 165, 36, 0.12);
+    background: rgba(var(--accent-rgb), 0.12);
     color: var(--accent);
     margin-bottom: 0.9rem;
   }

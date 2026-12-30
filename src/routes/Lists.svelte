@@ -146,7 +146,7 @@
     gap: 1rem;
   }
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0;
@@ -159,12 +159,12 @@
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
-    font-size: 12.5px;
+    font-size: 11px;
     color: var(--muted);
     font-weight: 600;
   }
   .field .input-dark {
-    font-size: 14px;
+    font-size: 12.5px;
   }
   .form-foot {
     display: flex;
@@ -178,7 +178,7 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    font-size: 13.5px;
+    font-size: 12px;
     color: #d5dae2;
     cursor: pointer;
   }
@@ -218,28 +218,28 @@
     color: inherit;
   }
   .list-name {
-    font-size: 16.5px;
+    font-size: 14.5px;
     font-weight: 700;
     margin: 0;
   }
   .ranked-pill {
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     color: var(--accent);
-    background: rgba(245, 165, 36, 0.13);
+    background: rgba(var(--accent-rgb), 0.13);
     border-radius: 999px;
     padding: 0.12rem 0.5rem;
   }
   .list-desc {
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 12px;
     margin: 0.4rem 0 0;
     line-height: 1.45;
   }
   .list-meta {
     display: flex;
     gap: 0.4rem;
-    font-size: 12.5px;
+    font-size: 11px;
     margin-top: 0.55rem;
   }
   .list-actions {
@@ -265,7 +265,7 @@
     border: 0;
     border-radius: 8px;
     padding: 0.25rem 0.55rem;
-    font-size: 12px;
+    font-size: 10.5px;
     color: var(--text);
   }
   .mini.danger {
@@ -286,7 +286,7 @@
     border-radius: 18px;
     display: grid;
     place-items: center;
-    background: rgba(245, 165, 36, 0.12);
+    background: rgba(var(--accent-rgb), 0.12);
     color: var(--accent);
     margin-bottom: 0.9rem;
   }

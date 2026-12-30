@@ -5,14 +5,14 @@
   import MediaCard from "$components/MediaCard.svelte";
 
   const kinds = [
-    { id: "all", label: "All" },
-    { id: "movie", label: "Movie" },
-    { id: "tv", label: "TV" },
+    { id: "all", label: "All types" },
+    { id: "movie", label: "Movies" },
+    { id: "tv", label: "TV Shows" },
     { id: "anime", label: "Anime" },
     { id: "manga", label: "Manga" },
-    { id: "book", label: "Book" },
-    { id: "game", label: "Game" },
-    { id: "collection", label: "Collection" },
+    { id: "book", label: "Books" },
+    { id: "game", label: "Games" },
+    { id: "collection", label: "Collections" },
   ];
   const statuses = [
     { id: "any", label: "Status: Any" },
@@ -37,19 +37,20 @@
   let sort = $state("recent");
   let view = $state<"grid" | "list">("grid");
   let favOnly = $state(false);
+  let q = $state("");
 
   let cards = $state<Card[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
 
-  const hasFilters = $derived(kind !== "all" || status !== "any" || favOnly);
+  const hasFilters = $derived(kind !== "all" || status !== "any" || favOnly || q.trim() !== "");
 
   $effect(() => {
     const f: LibraryFilter = {
       kind: kind === "all" ? null : kind,
       status: status === "any" ? null : status,
       favorite: favOnly ? true : null,
-      q: null,
+      q: q.trim() || null,
       sort,
       list: null,
       tag: null,
@@ -79,6 +80,7 @@
     kind = "all";
     status = "any";
     favOnly = false;
+    q = "";
   }
 </script>
 
@@ -98,28 +100,38 @@
     </div>
   </div>
 
-  <div class="chips-row">
-    {#each kinds as k}
-      <button type="button" class={kind === k.id ? "chip active" : "chip"} onclick={() => (kind = k.id)}>
-        {k.label}
+  <div class="lib-controls">
+    <div class="toolbar">
+      <select class="input-dark tool-select" bind:value={kind} aria-label="Filter by type">
+        {#each kinds as k}
+          <option value={k.id}>{k.label}</option>
+        {/each}
+      </select>
+      <button type="button" class={favOnly ? "chip fav-chip active" : "chip fav-chip"} onclick={() => (favOnly = !favOnly)} title="Favorites only">
+        <span class="heart">♥</span> Favorites
       </button>
-    {/each}
-  </div>
-
-  <div class="toolbar">
-    <button type="button" class={favOnly ? "chip fav-chip active" : "chip fav-chip"} onclick={() => (favOnly = !favOnly)} title="Favorites only">
-      ♥ Favorites
-    </button>
-    <select class="input-dark tool-select" bind:value={status} aria-label="Filter by status">
-      {#each statuses as s}
-        <option value={s.id}>{s.label}</option>
-      {/each}
-    </select>
-    <select class="input-dark tool-select" bind:value={sort} aria-label="Sort by">
-      {#each sorts as s}
-        <option value={s.id}>Sort: {s.label}</option>
-      {/each}
-    </select>
+      <select class="input-dark tool-select" bind:value={status} aria-label="Filter by status">
+        {#each statuses as s}
+          <option value={s.id}>{s.label}</option>
+        {/each}
+      </select>
+      <select class="input-dark tool-select" bind:value={sort} aria-label="Sort by">
+        {#each sorts as s}
+          <option value={s.id}>Sort: {s.label}</option>
+        {/each}
+      </select>
+      <div class="lib-search">
+        <span class="search-ico"><Icon name="search" size={15} /></span>
+        <input
+          class="input-dark search-input"
+          type="search"
+          bind:value={q}
+          placeholder="Search library…"
+          aria-label="Search library"
+          autocomplete="off"
+        />
+      </div>
+    </div>
   </div>
 
   {#if error}
@@ -154,7 +166,7 @@
 
 <style>
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0;
@@ -166,8 +178,11 @@
     gap: 1rem;
     flex-wrap: wrap;
   }
+  .lib-controls {
+    margin-top: 0.9rem;
+  }
   .count {
-    font-size: 14px;
+    font-size: 12.5px;
   }
   .view-toggle {
     display: inline-flex;
@@ -183,27 +198,26 @@
     background: transparent;
     border: 0;
     color: var(--muted);
-    font-size: 13px;
+    font-size: 11.5px;
     font-weight: 600;
     border-radius: 999px;
     padding: 0.38rem 0.8rem;
   }
   .vt-btn.active {
     background: var(--accent);
-    color: #17110a;
-  }
-  .chips-row {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-top: 1.05rem;
+    color: var(--on-accent);
   }
   .toolbar {
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
     align-items: center;
-    margin-top: 0.75rem;
+  }
+  .fav-chip .heart {
+    color: var(--accent);
+  }
+  .fav-chip.active .heart {
+    color: var(--on-accent);
   }
   .tool-select {
     width: auto;
@@ -211,32 +225,49 @@
     padding-top: 0;
     padding-bottom: 0;
     padding-left: 0.85rem;
-    font-size: 13.5px;
+    font-size: 12px;
+    background-color: var(--chip);
+    border-color: transparent;
+  }
+  .lib-search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+    min-width: 0;
+  }
+  .search-ico {
+    position: absolute;
+    left: 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search-input {
+    width: 210px;
+    max-width: 100%;
+    height: 38px;
+    padding: 0 0.8rem 0 2.1rem;
+    font-size: 12px;
     background-color: var(--chip);
     border-color: transparent;
   }
   .items-area {
-    margin-top: 1.4rem;
+    margin-top: 1.15rem;
   }
   .items-area.grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 1.35rem 0.9rem;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    align-items: start;
+    row-gap: 30px;
+    column-gap: 0.9rem;
   }
-  @media (min-width: 560px) {
+  @media (max-width: 520px) {
     .items-area.grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-  }
-  @media (min-width: 1024px) {
-    .items-area.grid {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 1.6rem 1.15rem;
-    }
-  }
-  @media (min-width: 1360px) {
-    .items-area.grid {
-      grid-template-columns: repeat(6, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+      row-gap: 26px;
+      column-gap: 0.75rem;
     }
   }
   .items-area.list {

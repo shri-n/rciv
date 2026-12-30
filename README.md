@@ -24,7 +24,7 @@ to the real Rust/SQLite backend.
   (About / My journey / Review / Children, segmented season bar, **Edit details**, collection
   membership, collection items and season management), Diary
   (grouped by month, optional progress entries, spoiler blur), Stats (week/month/year/all/custom,
-  bars, distribution, genres), Lists (manual, ranked, add/remove titles), Import / Export
+  bars, distribution, genres), Lists (manual, ranked with drag-to-reorder, add/remove titles), Import / Export
   (JSON backup).
 - **Local metadata edits:** the detail view's **Edit** button lets you fix anything an adapter got
   wrong — title, year, poster URL (with live preview), total, unit, genres and overview. Edits are
@@ -44,20 +44,23 @@ to the real Rust/SQLite backend.
 - **Parenting — collections & seasons:** any library title has a **Collection** action on its detail
   page that lists your collections with checkboxes (`3/5` roll-up counts) and lets you create a new
   collection containing it. A collection's **Children** tab adds existing titles from the library or
-  creates new child titles (movie/TV/anime/manga/book/game/comic), and unlinks them again. TV/anime
-  detail pages get an **Add season** form in **Children** (optional season number, title, episodes):
-  seasons are created as custom `season` media rows linked with `structure` edges and behave like
-  imported seasons (pointer, *Watched through…*, *Finish season*, auto-advance, auto-finish).
-  Locally added seasons can be removed; API seasons are managed by *Reset to imported data*.
-  Edges live in `edges` (`kind = 'collection' | 'structure'`, `position`, `chrono_position`),
+  creates new child titles (movie/TV/anime/manga/book/game/comic), unlinks them again, and reorders
+  items by dragging them. Deleting a title from the library also removes it from its collections.
+  TV/anime detail pages get an **Add season** form in **Children** (optional season number, title,
+  episodes): seasons are created as custom `season` media rows linked with `structure` edges and
+  behave like imported seasons (pointer, *Watched through…*, *Finish season*, auto-advance,
+  auto-finish). Locally added seasons can be removed; API seasons are managed by *Reset to imported
+  data*. Edges live in `edges` (`kind = 'collection' | 'structure'`, `position`, `chrono_position`),
   linking runs in a transaction and cycles are blocked with a recursive CTE. Backend commands:
-  `link_child`, `unlink_child`, `add_season`, `create_collection_with_child`,
+  `link_child`, `unlink_child`, `reorder_collection`, `add_season`, `create_collection_with_child`,
   `create_collection_child`, `list_collections`.
 - **Collection roll-up:** collection progress (`done/total` of children with entries) and status are
-  derived at query time and used on library cards and the detail page. Status rules: all children
-  completed → completed; otherwise any active child or a partially finished set → active; then
-  paused → dropped → planned. A manual status override (`status_override`) wins over the derived
-  status; progress always stays rolled up. Nothing is stored on the parent.
+  derived at query time and used on library cards and the detail page. The collection timeline
+  aggregates events from its children (recursively through nested collections), labelled with the
+  child title. Status rules: all children completed → completed; otherwise any active child or a
+  partially finished set → active; then paused → dropped → planned. A manual status override
+  (`status_override`) wins over the derived status; progress always stays rolled up. Nothing is
+  stored on the parent.
 
 **Not done yet (on purpose)**
 

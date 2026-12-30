@@ -271,6 +271,17 @@ fn pause_resume_drop_and_manual_complete() {
     let cards = library::library(&c, &LibraryFilter::default()).unwrap();
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].id, id);
+
+    // re-adding after removal starts fresh: no leftover status, favorite or history
+    media::ensure_entry(&c, &id2).unwrap();
+    let d = library::detail(&c, &id2).unwrap();
+    let entry = d.entry.as_ref().unwrap();
+    assert_eq!(entry.status, "planned");
+    assert!(!entry.favorite);
+    assert!(d.session.is_none());
+    assert!(d.progress.is_some());
+    assert_eq!(d.progress.as_ref().unwrap().watched, 0);
+    assert_eq!(d.sessions_count, 0);
 }
 
 #[test]
@@ -363,6 +374,20 @@ fn lists_and_goals() {
     let detail = lists::list_detail(&c, &l1.id).unwrap();
     assert_eq!(detail.items.len(), 2);
     assert_eq!(detail.items[0].id, a);
+
+    // ranked list items can be reordered; incomplete/duplicate sets are rejected
+    lists::reorder_list(&c, &l1.id, &[b.clone(), a.clone()]).unwrap();
+    let detail = lists::list_detail(&c, &l1.id).unwrap();
+    assert_eq!(detail.items[0].id, b);
+    assert_eq!(detail.items[1].id, a);
+    assert!(lists::reorder_list(&c, &l1.id, &[b.clone()]).is_err());
+    assert!(lists::reorder_list(&c, &l1.id, &[b.clone(), b.clone()]).is_err());
+    // unranked lists can't be reordered
+    let l2 = lists::create_list(&c, "Plain", None, false).unwrap();
+    lists::add_to_list(&c, &l2.id, &a).unwrap();
+    assert!(lists::reorder_list(&c, &l2.id, &[a.clone()]).is_err());
+    lists::delete_list(&c, &l2.id).unwrap();
+
     lists::remove_from_list(&c, &l1.id, &a).unwrap();
     let detail = lists::list_detail(&c, &l1.id).unwrap();
     assert_eq!(detail.items.len(), 1);
@@ -761,6 +786,67 @@ fn link_child_validates_kinds_and_blocks_cycles() {
     links::unlink_child(&c, &c1, &book, "collection").unwrap();
     assert!(library::detail(&c, &c1).unwrap().children.is_empty());
     assert!(library::detail(&c, &book).unwrap().entry.is_some());
+
+    // deleting a library item also removes it from every collection it is in
+    links::link_child(&c, &c1, &book, "collection", None, None).unwrap();
+    progress::delete_entry(&c, &book).unwrap();
+    assert!(library::detail(&c, &c1).unwrap().children.is_empty());
+    let links_after = links::list_collections(&c, Some(&book)).unwrap();
+    assert!(links_after.iter().all(|l| !l.contains));
+}
+
+#[test]
+fn collection_reorder_and_child_timeline() {
+    let c = conn();
+    let coll = media::add_custom(&c, &collection_draft("Saga")).unwrap();
+    let a = media::add_custom(&c, &book_draft()).unwrap();
+    let b = media::add_custom(
+        &c,
+        &CustomMediaDraft {
+            title: "Other Book".into(),
+            kind: "book".into(),
+            year: None,
+            total: Some(50),
+            unit: Some("pg".into()),
+            cover: None,
+            overview: None,
+            genres: vec![],
+        },
+    )
+    .unwrap();
+    links::link_child(&c, &coll, &a, "collection", None, None).unwrap();
+    links::link_child(&c, &coll, &b, "collection", None, None).unwrap();
+
+    let child_ids = |c: &Connection| -> Vec<String> {
+        library::detail(c, &coll)
+            .unwrap()
+            .children
+            .into_iter()
+            .map(|x| x.id)
+            .collect()
+    };
+    assert_eq!(child_ids(&c), vec![a.clone(), b.clone()]);
+
+    // reorder and verify persisted order; incomplete/duplicate lists are rejected
+    links::reorder_collection(&c, &coll, &[b.clone(), a.clone()]).unwrap();
+    assert_eq!(child_ids(&c), vec![b.clone(), a.clone()]);
+    assert!(links::reorder_collection(&c, &coll, &[b.clone()]).is_err());
+    assert!(links::reorder_collection(&c, &coll, &[b.clone(), b.clone()]).is_err());
+
+    // collection timeline aggregates events from its children with their titles
+    progress::set_status(&c, &a, "active").unwrap();
+    let session = library::detail(&c, &a).unwrap().session.unwrap();
+    progress::log_progress(&c, &session.id, 50, None, None, None).unwrap();
+    let d = library::detail(&c, &coll).unwrap();
+    assert!(d
+        .events
+        .iter()
+        .any(|e| e.kind == "started" && e.media_title.as_deref() == Some("Test Book")));
+    assert!(d
+        .events
+        .iter()
+        .any(|e| e.kind == "progress" && e.media_title.as_deref() == Some("Test Book")));
+    assert!(d.events.iter().all(|e| e.media_title.as_deref() != Some("Other Book")));
 }
 
 #[test]
@@ -975,4 +1061,27 @@ fn custom_seasons_structure_and_removal() {
     assert!(links::add_season(&c, &tv.id, None, None, None, None, None).is_ok(), "auto number continues after API seasons");
     let err = links::unlink_child(&c, &tv.id, &api_season, "structure").unwrap_err();
     assert!(err.contains("Only locally added seasons"), "unexpected: {err}");
+}
+
+#[test]
+fn home_continue_order_is_stable_by_added_at() {
+    let c = conn();
+    let a = media::add_custom(&c, &CustomMediaDraft { title: "First".into(), ..book_draft() }).unwrap();
+    let b = media::add_custom(&c, &CustomMediaDraft { title: "Second".into(), ..book_draft() }).unwrap();
+    let d = media::add_custom(&c, &CustomMediaDraft { title: "Third".into(), ..book_draft() }).unwrap();
+    for (id, at) in [(&a, 100_i64), (&b, 200), (&d, 300)] {
+        c.execute("UPDATE entries SET added_at = ?1 WHERE media_id = ?2", rusqlite::params![at, id]).unwrap();
+    }
+    for id in [&a, &b, &d] {
+        progress::set_status(&c, id, "active").unwrap();
+    }
+    let titles = |c: &Connection| -> Vec<String> {
+        library::home(c).unwrap().continue_items.into_iter().map(|i| i.card.title).collect()
+    };
+    assert_eq!(titles(&c), vec!["First", "Second", "Third"]);
+
+    // Logging progress on the last-added title must not reorder the list.
+    let third_session = library::detail(&c, &d).unwrap().session.unwrap().id;
+    progress::log_progress(&c, &third_session, 10, None, None, None).unwrap();
+    assert_eq!(titles(&c), vec!["First", "Second", "Third"]);
 }

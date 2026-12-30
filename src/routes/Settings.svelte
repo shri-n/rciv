@@ -180,7 +180,7 @@
 
 <style>
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0 0 0.3rem;
@@ -198,20 +198,20 @@
     width: 38px;
     height: 38px;
     border-radius: 12px;
-    background: rgba(245, 165, 36, 0.12);
+    background: rgba(var(--accent-rgb), 0.12);
     color: var(--accent);
     display: grid;
     place-items: center;
     flex-shrink: 0;
   }
   h2 {
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 700;
     margin: 0;
   }
   .sec-head p {
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 12px;
     margin: 0.25rem 0 0;
     line-height: 1.45;
   }
@@ -227,17 +227,17 @@
   }
   .key-name {
     font-weight: 700;
-    font-size: 15px;
+    font-size: 13px;
   }
   .key-note {
     color: var(--dim);
-    font-size: 12.5px;
+    font-size: 11px;
   }
   .key-status {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    font-size: 11.5px;
+    font-size: 10px;
     font-weight: 700;
     border-radius: 999px;
     padding: 0.12rem 0.5rem;
@@ -246,7 +246,7 @@
   }
   .key-status.ok {
     color: #6fd3bf;
-    background: rgba(55, 179, 154, 0.15);
+    background: rgba(var(--teal-rgb), 0.15);
   }
   .key-status.off {
     color: var(--muted);
@@ -261,33 +261,33 @@
   .key-form .input-dark {
     flex: 1;
     min-width: 200px;
-    font-size: 14px;
+    font-size: 12.5px;
     padding-top: 0.55rem;
     padding-bottom: 0.55rem;
   }
   .key-form .btn-amber,
   .key-form .btn-ghost {
     padding: 0.55rem 0.95rem;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .hint {
     color: var(--muted);
-    font-size: 13px;
+    font-size: 11.5px;
     line-height: 1.5;
     margin: 0.9rem 0 0;
   }
   .mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12.5px;
+    font-size: 11px;
     color: #d5dae2;
   }
   .notice {
     margin-top: 0.95rem;
     padding: 0.75rem 0.85rem;
     border-radius: 12px;
-    background: rgba(245, 165, 36, 0.08);
-    border: 1px solid rgba(245, 165, 36, 0.16);
-    font-size: 13px;
+    background: rgba(var(--accent-rgb), 0.08);
+    border: 1px solid rgba(var(--accent-rgb), 0.16);
+    font-size: 11.5px;
     color: #e7d8bd;
     line-height: 1.5;
   }
@@ -298,8 +298,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    font-size: 13.5px;
-    color: #cfd5de;
+    font-size: 12px;
+    color: var(--text-soft);
     line-height: 1.5;
   }
   .attr strong {

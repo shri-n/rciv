@@ -324,7 +324,7 @@
     flex-wrap: wrap;
   }
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0;
@@ -347,13 +347,13 @@
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
-    font-size: 12px;
+    font-size: 10.5px;
     color: var(--muted);
     font-weight: 600;
   }
   .date-field .input-dark {
     padding: 0.5rem 0.7rem;
-    font-size: 13.5px;
+    font-size: 12px;
     color-scheme: dark;
   }
   .dim {
@@ -362,7 +362,7 @@
   }
   .stat-cards {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
     gap: 0.75rem;
     margin-top: 1rem;
   }
@@ -371,7 +371,7 @@
   }
   .stat-num {
     color: var(--accent);
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     line-height: 1.1;
@@ -379,7 +379,7 @@
   }
   .stat-label {
     color: var(--muted);
-    font-size: 13px;
+    font-size: 11.5px;
     margin-top: 0.25rem;
   }
   .mini-facts {
@@ -389,7 +389,7 @@
     margin-top: 0.75rem;
   }
   .mini-fact {
-    font-size: 12px;
+    font-size: 10.5px;
     color: var(--muted);
     background: var(--panel);
     border-radius: 999px;
@@ -400,7 +400,7 @@
     padding: 1.1rem 1.15rem 0.95rem;
   }
   .panel-title {
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 700;
     margin: 0 0 0.9rem;
   }
@@ -408,7 +408,7 @@
     height: 120px;
     display: grid;
     place-items: center;
-    font-size: 14px;
+    font-size: 12.5px;
   }
   .chart {
     display: flex;
@@ -449,7 +449,7 @@
     border-radius: 3px;
   }
   .bar-label {
-    font-size: 11.5px;
+    font-size: 10px;
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -478,7 +478,7 @@
   .type-top {
     display: flex;
     justify-content: space-between;
-    font-size: 14.5px;
+    font-size: 13px;
     margin-bottom: 0.35rem;
   }
   .rating-rows {
@@ -490,7 +490,7 @@
     display: flex;
     align-items: center;
     gap: 0.6rem;
-    font-size: 13px;
+    font-size: 11.5px;
   }
   .rating-key {
     width: 26px;
@@ -522,7 +522,7 @@
     margin-top: 1rem;
   }
   .genre-chip {
-    font-size: 12.5px;
+    font-size: 11px;
     background: var(--chip);
     border-radius: 999px;
     padding: 0.25rem 0.65rem;
@@ -541,7 +541,7 @@
   .goal-select {
     width: auto;
     padding: 0.5rem 2rem 0.5rem 0.75rem;
-    font-size: 13.5px;
+    font-size: 12px;
     height: 38px;
     background-color: var(--chip);
     border-color: transparent;
@@ -549,14 +549,14 @@
   .goal-input {
     width: 92px;
     padding: 0.5rem 0.7rem;
-    font-size: 13.5px;
+    font-size: 12px;
     height: 38px;
     background-color: var(--chip);
     border-color: transparent;
   }
   .goal-form .btn-amber {
     padding: 0.5rem 0.9rem;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .goal-list {
     display: flex;

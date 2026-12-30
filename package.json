@@ -11,6 +11,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.2",
     "@tauri-apps/api": "^2.13.0",
     "svelte-spa-router": "^5.1.1"
   },

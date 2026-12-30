@@ -98,7 +98,7 @@
     margin-bottom: 0.75rem;
   }
   h3 {
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 700;
     margin: 0;
   }

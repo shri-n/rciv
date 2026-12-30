@@ -1,6 +1,8 @@
 //! Parent/child relationships between media (`edges`): collections and show › season structure.
 //! Every mutation runs in a single transaction and blocks cycles with a recursive CTE.
 
+use std::collections::HashSet;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::media::{add_custom, data_json, get_media, MediaData, MediaRow};
@@ -191,6 +193,44 @@ pub fn unlink_child(conn: &Connection, parent_id: &str, child_id: &str, kind: &s
             )
             .map_err(|e| e.to_string())?;
         }
+    }
+    touch_parent(&tx, parent_id, now)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Replace the display order of a collection's children.
+/// `child_ids` must list every currently linked child exactly once.
+pub fn reorder_collection(conn: &Connection, parent_id: &str, child_ids: &[String]) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let parent = get_media(&tx, parent_id)?.ok_or_else(|| "Collection not found.".to_string())?;
+    if parent.kind != "collection" {
+        return Err("Only collections can be reordered.".into());
+    }
+    let existing: HashSet<String> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT child_id FROM edges
+                 WHERE parent_id = ?1 AND kind = 'collection' AND deleted_at IS NULL",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([parent_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    let incoming: HashSet<String> = child_ids.iter().cloned().collect();
+    if incoming.len() != child_ids.len() || incoming != existing {
+        return Err("The collection items changed. Reload and try again.".into());
+    }
+    let now = now_ms();
+    for (idx, child_id) in child_ids.iter().enumerate() {
+        let pos = (idx + 1) as i64;
+        tx.execute(
+            "UPDATE edges SET position = ?1, chrono_position = ?1, updated_at = ?2
+             WHERE parent_id = ?3 AND child_id = ?4 AND kind = 'collection' AND deleted_at IS NULL",
+            params![pos, now, parent_id, child_id],
+        )
+        .map_err(|e| e.to_string())?;
     }
     touch_parent(&tx, parent_id, now)?;
     tx.commit().map_err(|e| e.to_string())

@@ -143,7 +143,7 @@
                 aria-label={item.title}
                 onclick={() => push(`/media/${encodeURIComponent(item.id)}`)}
               >
-                <Poster cover={item.cover} title={item.title} class="rounded-2xl w-full aspect-[2/3]" />
+                <Poster cover={item.cover} title={item.title} type={item.type} class="rounded-2xl w-full aspect-[2/3]" />
               </button>
               <div class="recent-title">{item.title}</div>
               <div class="recent-meta">
@@ -170,20 +170,20 @@
 
 <style>
   .page-title {
-    font-size: 28px;
+    font-size: 24.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0 0 1rem;
   }
   .section-title {
-    font-size: 20px;
+    font-size: 17.5px;
     font-weight: 750;
     letter-spacing: -0.01em;
     margin: 0;
   }
   .cont-list {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
     gap: 0.8rem;
   }
   .empty-cont {
@@ -198,7 +198,7 @@
     background: transparent;
     border: 0;
     color: var(--accent);
-    font-size: 13px;
+    font-size: 11.5px;
     font-weight: 600;
     padding: 0.2rem 0;
   }
@@ -207,19 +207,8 @@
   }
   .recent-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 1rem 0.8rem;
-  }
-  @media (min-width: 640px) {
-    .recent-grid {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 1.2rem;
-    }
-  }
-  @media (min-width: 1024px) {
-    .recent-grid {
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-    }
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+    gap: 1rem 0.75rem;
   }
   .recent-item {
     min-width: 0;
@@ -242,7 +231,7 @@
   }
   .recent-title {
     margin-top: 0.5rem;
-    font-size: 13px;
+    font-size: 11.5px;
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -254,7 +243,7 @@
     gap: 0.4rem;
     margin-top: 0.15rem;
     color: var(--muted);
-    font-size: 12px;
+    font-size: 10.5px;
     min-height: 16px;
   }
   .rewatch {
@@ -275,12 +264,12 @@
     border-radius: 22px;
     display: grid;
     place-items: center;
-    background: rgba(245, 165, 36, 0.12);
+    background: rgba(var(--accent-rgb), 0.12);
     color: var(--accent);
     margin-bottom: 0.25rem;
   }
   .empty-hero h1 {
-    font-size: 30px;
+    font-size: 26.5px;
     font-weight: 800;
     letter-spacing: -0.02em;
     margin: 0;

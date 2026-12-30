@@ -19,6 +19,7 @@
   import ProgressBar from "$components/ProgressBar.svelte";
   import Stars from "$components/Stars.svelte";
   import NoteDialog from "$components/NoteDialog.svelte";
+  import { detailOrigin } from "$lib/nav.svelte";
 
   let { params = {} as Record<string, string> } = $props();
   const mediaId = $derived(decodeURIComponent(params.id ?? ""));
@@ -29,9 +30,12 @@
   let tab = $state<"about" | "journey" | "review" | "children">("about");
   let busy = $state(false);
   let confirmRemove = $state(false);
+  let memberOf = $state<CollectionLink[]>([]);
+  let memberLoading = $state(false);
   let revealed = $state<Record<string, boolean>>({});
   let initializedFor = "";
 
+  const origin = $derived(detailOrigin());
   const media = $derived(d?.media ?? null);
   const entry = $derived(d?.entry ?? null);
   const progress = $derived(d?.progress ?? null);
@@ -249,13 +253,27 @@
     }
   }
 
+  async function askRemove() {
+    confirmRemove = true;
+    memberLoading = true;
+    memberOf = [];
+    try {
+      const all = await api.listCollections(mediaId);
+      memberOf = all.filter((l) => l.contains);
+    } catch {
+      memberOf = [];
+    } finally {
+      memberLoading = false;
+    }
+  }
+
   async function removeFromLibrary() {
     if (busy) return;
     busy = true;
     try {
       await api.deleteEntry(mediaId);
       toast("Removed from library", "success");
-      push("/library");
+      push(origin.path);
     } catch (e) {
       toastError(e);
     } finally {
@@ -471,6 +489,9 @@
   let newSeasonEpisodes = $state("");
   let seasonBusy = $state(false);
   let removingChildId = $state<string | null>(null);
+  let dragChildId = $state<string | null>(null);
+  let dragOverChildId = $state<string | null>(null);
+  let reorderBusy = $state(false);
 
   const isCollection = $derived(media?.type === "collection");
   const canAddSeasons = $derived(
@@ -665,6 +686,77 @@
     }
   }
 
+  function childCardClass(c: ChildItem): string {
+    let cls = "child-card";
+    if (c.done) cls += " dimmed";
+    if (isCollection && entry) cls += " reorderable";
+    if (dragChildId === c.id) cls += " dragging";
+    if (dragOverChildId === c.id) cls += " drag-over";
+    return cls;
+  }
+
+  function startChildDrag(e: DragEvent, id: string) {
+    if (!isCollection || !entry || reorderBusy) {
+      e.preventDefault();
+      return;
+    }
+    dragChildId = id;
+    dragOverChildId = null;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", id);
+    }
+  }
+
+  function overChild(e: DragEvent, id: string) {
+    if (!dragChildId || dragChildId === id || reorderBusy) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    dragOverChildId = id;
+  }
+
+  function leaveChild(id: string) {
+    if (dragOverChildId === id) dragOverChildId = null;
+  }
+
+  async function dropChild(e: DragEvent, targetId: string) {
+    e.preventDefault();
+    const sourceId = dragChildId;
+    dragChildId = null;
+    dragOverChildId = null;
+    if (!sourceId || sourceId === targetId || reorderBusy) return;
+    await moveChild(sourceId, targetId);
+  }
+
+  function endChildDrag() {
+    dragChildId = null;
+    dragOverChildId = null;
+  }
+
+  async function moveChild(sourceId: string, targetId: string) {
+    if (!d || reorderBusy) return;
+    const current = d.children;
+    const ids = current.map((c) => c.id);
+    const from = ids.indexOf(sourceId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(from, 1);
+    nextIds.splice(to, 0, moved);
+    const byId = new Map(current.map((c) => [c.id, c]));
+    d = { ...d, children: nextIds.map((id) => byId.get(id)!).filter(Boolean) };
+    reorderBusy = true;
+    try {
+      await api.reorderCollection(mediaId, nextIds);
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      reorderBusy = false;
+    }
+  }
+
   // --- notes ----------------------------------------------------------------
   let noteOpen = $state(false);
   let noteBusy = $state(false);
@@ -752,17 +844,17 @@
 {:else if error && !d}
   <div class="panel p-6 text-center">
     <p class="text-[var(--danger)] mb-3">{error}</p>
-    <button class="btn-amber" onclick={() => push("/library")}>Back to library</button>
+    <button class="btn-amber" onclick={() => push(origin.path)}>Back to {origin.label.toLowerCase()}</button>
   </div>
 {:else if d && media}
   <div class="fade-up">
-    <button type="button" class="crumb" onclick={() => push("/library")}>
-      <Icon name="arrow-left" size={15} /> Library <span class="crumb-sep">›</span> <span class="crumb-cur">{media.title}</span>
+    <button type="button" class="crumb" onclick={() => push(origin.path)}>
+      <Icon name="arrow-left" size={15} /> {origin.label} <span class="crumb-sep">›</span> <span class="crumb-cur">{media.title}</span>
     </button>
 
     <div class="hero">
       <div class="hero-poster-wrap">
-        <Poster cover={media.cover} title={media.title} class="w-full aspect-[2/3] rounded-2xl shadow-[0_18px_40px_rgba(0,0,0,0.35)]" />
+        <Poster cover={media.cover} title={media.title} type={media.type} class="w-full aspect-[2/3] rounded-2xl shadow-[0_18px_40px_rgba(0,0,0,0.35)]" />
       </div>
       <div class="hero-info">
         <h1 class="hero-title">{media.title}</h1>
@@ -784,7 +876,7 @@
                 <option value="dropped">Dropped</option>
                 <option value="completed">Finished</option>
               </select>
-              <Icon name="chevron-down" size={15} class="absolute right-3 text-[#17110a] pointer-events-none" />
+              <Icon name="chevron-down" size={15} class="absolute right-3 text-[var(--accent-soft)] pointer-events-none" />
             </div>
             {#if session?.rating != null}
               <div class="rating-pill" title={`${fmtNumber(session.rating)} / 5`}>
@@ -882,7 +974,7 @@
               {/if}
             </div>
             <ProgressBar percent={progress.percent} height={7} />
-            {#if seasons.length > 0}
+            {#if seasons.length > 1}
               <div class="seg-bar" aria-hidden="true">
                 {#each seasons as s (s.season)}
                   <div class="seg" style:flex-grow={s.total && s.total > 0 ? s.total : 1}>
@@ -908,7 +1000,7 @@
         </button>
         {#if showChildrenTab}
           <button type="button" class={tab === "children" ? "tab-pill active" : "tab-pill"} onclick={() => (tab = "children")}>
-            Children
+            {media.type === "tv" ? "Seasons" : "Children"}
           </button>
         {/if}
       </div>
@@ -949,11 +1041,20 @@
             </div>
             <div class="remove-zone">
               {#if confirmRemove}
-                <span class="muted text-sm">Remove “{media.title}” and its history from your library?</span>
+                <div class="remove-confirm-text">
+                  <span class="muted text-sm">Remove “{media.title}” and its history from your library?</span>
+                  {#if memberLoading}
+                    <span class="remove-warning">Checking collections…</span>
+                  {:else if memberOf.length > 0}
+                    <span class="remove-warning">
+                      This title is in {memberOf.length} collection{memberOf.length === 1 ? "" : "s"}: {memberOf.map((c) => c.name).join(", ")}. Removing it from your library will also remove it from {memberOf.length === 1 ? "that collection" : "those collections"}.
+                    </span>
+                  {/if}
+                </div>
                 <button type="button" class="btn-ghost danger" onclick={removeFromLibrary} disabled={busy}>Remove</button>
-                <button type="button" class="btn-ghost" onclick={() => (confirmRemove = false)}>Cancel</button>
+                <button type="button" class="btn-ghost" onclick={() => { confirmRemove = false; memberOf = []; }}>Cancel</button>
               {:else}
-                <button type="button" class="text-btn danger-text" onclick={() => (confirmRemove = true)}>
+                <button type="button" class="text-btn danger-text" onclick={askRemove}>
                   <Icon name="trash" size={15} /> Remove from library
                 </button>
               {/if}
@@ -994,7 +1095,39 @@
             {/if}
           </div>
 
-          {#if !session && media.type === "collection"}
+          {#if d.events.length > 0}
+            <div class="timeline">
+              {#each d.events as ev (ev.id)}
+                <div class={ev.type === "finished" ? "tl-row highlight finished" : ev.type === "progress" ? "tl-row highlight" : "tl-row"}>
+                  <div class="tl-date">{fmtDate(ev.at, { month: "short", day: "numeric" })}</div>
+                  <div class="tl-rail"><span class={ev.type === "finished" || ev.type === "progress" ? "tl-dot hl" : "tl-dot"}></span></div>
+                  <div class="tl-body">
+                    <div class="tl-line">
+                      <span class="tl-event">{eventLabel(ev)}</span>
+                      {#if ev.mediaTitle}
+                        <span class="tl-subject">{ev.mediaTitle}</span>
+                      {/if}
+                      {#if eventTarget(ev)}
+                        <span class="tl-target">{eventTarget(ev)}</span>
+                      {/if}
+                      {#if ev.type === "finished"}
+                        <span class="tl-check">✓</span>
+                      {/if}
+                    </div>
+                    {#if ev.note}
+                      <p class="tl-note">{ev.note}</p>
+                    {/if}
+                    <div class="tl-time">{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+            {#if !session && media.type === "collection"}
+              <div class="tl-actions">
+                <button type="button" class="btn-ghost" onclick={() => (tab = "children")}>Manage items</button>
+              </div>
+            {/if}
+          {:else if !session && media.type === "collection"}
             <div class="no-session">
               <p class="muted text-sm">
                 This is a collection. Its status and progress are rolled up from the items inside it — open the
@@ -1012,38 +1145,14 @@
                 <button type="button" class="btn-ghost" onclick={() => setStatus("completed")} disabled={busy}>Mark finished</button>
               </div>
             </div>
-          {:else if d.events.length === 0}
-            <p class="muted text-sm py-3">No events logged for this run yet.</p>
           {:else}
-            <div class="timeline">
-              {#each d.events as ev (ev.id)}
-                <div class="tl-row">
-                  <div class="tl-date">{fmtDate(ev.at, { month: "short", day: "numeric" })}</div>
-                  <div class="tl-rail"><span class={ev.type === "finished" || ev.type === "progress" ? "tl-dot hl" : "tl-dot"}></span></div>
-                  <div class="tl-body">
-                    <div class="tl-line">
-                      <span class="tl-event">{eventLabel(ev)}</span>
-                      {#if eventTarget(ev)}
-                        <span class="tl-target">{eventTarget(ev)}</span>
-                      {/if}
-                      {#if ev.type === "finished"}
-                        <span class="tl-check">✓</span>
-                      {/if}
-                    </div>
-                    {#if ev.note}
-                      <p class="tl-note">{ev.note}</p>
-                    {/if}
-                    <div class="tl-time">{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</div>
-                  </div>
-                </div>
-              {/each}
-            </div>
+            <p class="muted text-sm py-3">No events logged for this run yet.</p>
           {/if}
 
           {#if session && session.status !== "completed"}
             <div class="tl-actions">
               <button type="button" class="btn-amber" onclick={doQuickLog} disabled={busy}>{quickLabel}</button>
-              <button type="button" class="btn-ghost" onclick={openNote} disabled={busy}>+ Note</button>
+              <button type="button" class="btn-ghost" onclick={openNote} disabled={busy}><Icon name="note" size={14} /> Note</button>
               <button type="button" class="btn-ghost" onclick={() => openThrough()} disabled={busy}>Watched through…</button>
               {#if seasons.length > 0 && currentSeason && currentSeason.total}
                 <button type="button" class="btn-ghost" onclick={() => finishSeason(currentSeason)} disabled={busy}>
@@ -1053,7 +1162,7 @@
             </div>
           {:else if session && session.status === "completed"}
             <div class="tl-actions">
-              <button type="button" class="btn-ghost" onclick={openNote}>+ Note</button>
+              <button type="button" class="btn-ghost" onclick={openNote}><Icon name="note" size={14} /> Note</button>
               {#if canRewatch}
                 <button type="button" class="btn-amber" onclick={rewatch} disabled={busy}>↻ Rewatch</button>
               {/if}
@@ -1243,8 +1352,8 @@
               </button>
             </form>
             <p class="manage-hint">
-              Collection status and progress are rolled up from these items. Remove an item to unlink it — it stays in
-              your library.
+              Collection status and progress are rolled up from these items. Drag items to set their order. Remove an
+              item to unlink it — it stays in your library.
             </p>
           </div>
         {/if}
@@ -1303,9 +1412,18 @@
         {:else}
           <div class="children-grid">
             {#each d.children as c (c.id)}
-              <div class={c.done ? "child-card dimmed" : "child-card"}>
+              <div
+                role="listitem"
+                class={childCardClass(c)}
+                draggable={isCollection && !!entry}
+                ondragstart={(e: DragEvent) => startChildDrag(e, c.id)}
+                ondragover={(e: DragEvent) => overChild(e, c.id)}
+                ondragleave={() => leaveChild(c.id)}
+                ondrop={(e: DragEvent) => dropChild(e, c.id)}
+                ondragend={endChildDrag}
+              >
                 <button type="button" class="child-poster-btn" onclick={() => openChild(c)} aria-label={c.title}>
-                  <Poster cover={c.cover} title={c.title} class="rounded-2xl w-full aspect-[2/3]" />
+                  <Poster cover={c.cover} title={c.title} type={c.type} class="rounded-2xl w-full aspect-[2/3]" />
                   {#if c.done}
                     <span class="done-badge"><Icon name="check" size={14} /> Watched</span>
                   {:else if c.current}
@@ -1431,7 +1549,7 @@
 
       <div class="edit-grid">
         <div class="edit-preview">
-          <Poster cover={eCover.trim() || null} title={eTitle.trim() || media.title} class="w-full aspect-[2/3] rounded-2xl" />
+          <Poster cover={eCover.trim() || null} title={eTitle.trim() || media.title} type={media.type} class="w-full aspect-[2/3] rounded-2xl" />
           <span class="edit-preview-label">Poster preview</span>
         </div>
         <div class="edit-fields">
@@ -1491,7 +1609,7 @@
     background: transparent;
     border: 0;
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 12px;
     font-weight: 500;
     padding: 0.2rem 0;
     max-width: 100%;
@@ -1541,7 +1659,7 @@
     padding-top: 0.15rem;
   }
   .hero-title {
-    font-size: clamp(25px, 4vw, 40px);
+    font-size: clamp(21px, 3.4vw, 33px);
     font-weight: 800;
     letter-spacing: -0.025em;
     line-height: 1.08;
@@ -1549,7 +1667,7 @@
   }
   .hero-meta {
     color: var(--muted);
-    font-size: 14.5px;
+    font-size: 13px;
     line-height: 1.45;
   }
   .hero-actions {
@@ -1566,15 +1684,19 @@
   }
   .status-select {
     appearance: none;
-    background: var(--accent);
-    color: #17110a;
-    font-weight: 700;
-    font-size: 14px;
-    border: 0;
-    border-radius: 13px;
-    padding: 0.62rem 2.1rem 0.62rem 1rem;
+    background: rgba(var(--accent-rgb), 0.15);
+    color: var(--accent-soft);
+    border: 1px solid rgba(var(--accent-rgb), 0.3);
+    font-weight: 650;
+    font-size: 12px;
+    border-radius: 10px;
+    padding: 0.5rem 2.05rem 0.5rem 0.8rem;
     cursor: pointer;
     outline: none;
+    transition: background 0.15s ease;
+  }
+  .status-select:hover {
+    background: rgba(var(--accent-rgb), 0.25);
   }
   .rating-pill {
     display: inline-flex;
@@ -1583,17 +1705,73 @@
     background: var(--chip);
     border-radius: 13px;
     padding: 0.55rem 0.8rem;
-    font-size: 13.5px;
+    font-size: 12px;
     font-weight: 650;
-    color: #e4e8ee;
+    color: var(--text-soft);
+  }
+  .hero-actions .chip {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    padding: 0.45rem 0.7rem;
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .hero-actions .chip:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.05);
   }
   .fav-btn.faved {
-    color: var(--accent);
-    background: rgba(245, 165, 36, 0.13);
+    color: var(--accent-soft);
+    background: rgba(var(--accent-rgb), 0.15);
+    border-color: rgba(var(--accent-rgb), 0.3);
+  }
+  .fav-btn.faved:hover {
+    background: rgba(var(--accent-rgb), 0.25);
+    color: var(--accent-soft);
   }
   .log-btn {
-    padding: 0.62rem 1rem;
-    font-size: 14px;
+    padding: 0.5rem 0.85rem;
+    font-size: 12px;
+  }
+  /* Soft action language shared with Continue cards: tinted accent primary,
+     transparent ghost secondary. */
+  .btn-amber {
+    background: rgba(var(--accent-rgb), 0.15);
+    color: var(--accent-soft);
+    border: 1px solid rgba(var(--accent-rgb), 0.3);
+    border-radius: 10px;
+    padding: 0.5rem 0.8rem;
+    font-size: 12px;
+    font-weight: 650;
+    transition:
+      background 0.15s ease,
+      transform 0.1s ease;
+  }
+  .btn-amber:hover {
+    background: rgba(var(--accent-rgb), 0.25);
+  }
+  .btn-amber:disabled {
+    opacity: 0.55;
+  }
+  .btn-ghost {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 0.5rem 0.7rem;
+    font-size: 12px;
+    font-weight: 550;
+    transition:
+      color 0.15s ease,
+      background 0.15s ease;
+  }
+  .btn-ghost:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .btn-ghost:disabled {
+    opacity: 0.5;
   }
   .list-picker {
     display: flex;
@@ -1614,8 +1792,8 @@
     align-items: baseline;
     gap: 0.75rem;
     flex-wrap: wrap;
-    font-size: 13.5px;
-    color: #cfd5de;
+    font-size: 12px;
+    color: var(--text-soft);
     margin-bottom: 0.45rem;
   }
   .next-up {
@@ -1645,18 +1823,18 @@
   }
   .tabs {
     display: flex;
-    gap: 0.5rem;
+    gap: 0.35rem;
     flex-wrap: wrap;
     margin-top: 1.4rem;
   }
   .panel-title {
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 750;
     letter-spacing: -0.01em;
     margin: 0 0 0.8rem;
   }
   .side-title {
-    font-size: 16px;
+    font-size: 14px;
     font-weight: 700;
     margin: 0 0 0.65rem;
   }
@@ -1684,8 +1862,8 @@
     padding: 1.2rem 1.25rem;
   }
   .overview {
-    color: #d2d8e1;
-    font-size: 15px;
+    color: var(--text-soft);
+    font-size: 13px;
     line-height: 1.65;
     margin: 0 0 1rem;
     white-space: pre-wrap;
@@ -1700,7 +1878,7 @@
   .genre-chip {
     background: var(--chip);
     color: #d5dae2;
-    font-size: 12.5px;
+    font-size: 11px;
     border-radius: 999px;
     padding: 0.25rem 0.7rem;
   }
@@ -1717,15 +1895,15 @@
     gap: 0.15rem;
   }
   .fact-label {
-    font-size: 11.5px;
+    font-size: 10px;
     color: var(--dim);
     text-transform: uppercase;
     letter-spacing: 0.06em;
     font-weight: 650;
   }
   .fact-value {
-    font-size: 14px;
-    color: #e4e8ee;
+    font-size: 12.5px;
+    color: var(--text-soft);
   }
   .remove-zone {
     display: flex;
@@ -1734,13 +1912,25 @@
     flex-wrap: wrap;
     margin-top: 1.2rem;
   }
+  .remove-confirm-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    flex: 1 1 260px;
+    min-width: 0;
+  }
+  .remove-warning {
+    color: #e8bd85;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
   .text-btn {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
     background: transparent;
     border: 0;
-    font-size: 13px;
+    font-size: 11.5px;
     font-weight: 600;
     padding: 0.25rem 0;
   }
@@ -1751,9 +1941,14 @@
     color: var(--danger);
   }
   .btn-ghost.danger {
-    background: var(--danger);
-    color: #2b0b0b;
-    font-weight: 700;
+    background: rgba(248, 113, 113, 0.14);
+    border-color: rgba(248, 113, 113, 0.3);
+    color: #fca5a5;
+    font-weight: 650;
+  }
+  .btn-ghost.danger:hover {
+    background: rgba(248, 113, 113, 0.24);
+    color: #fecaca;
   }
   .about-side,
   .journey-side,
@@ -1799,9 +1994,9 @@
     padding-bottom: 0.2rem;
   }
   .tl-date {
-    font-size: 13px;
+    font-size: 11.5px;
     font-weight: 650;
-    color: #dfe3ea;
+    color: var(--text-soft);
     padding-top: 0.05rem;
     white-space: nowrap;
   }
@@ -1816,7 +2011,7 @@
     top: 0.55rem;
     bottom: -1.1rem;
     width: 2px;
-    background: #2a303a;
+    background: var(--line);
   }
   .tl-row:last-child .tl-rail::before {
     display: none;
@@ -1832,7 +2027,16 @@
     box-shadow: 0 0 0 3px var(--panel);
   }
   .tl-dot.hl {
-    background: var(--accent);
+    background: var(--accent-soft);
+    box-shadow:
+      0 0 0 3px var(--panel),
+      0 0 0 5px rgba(var(--accent-rgb), 0.14);
+  }
+  .tl-row.finished .tl-dot.hl {
+    background: #34d399;
+    box-shadow:
+      0 0 0 3px var(--panel),
+      0 0 0 5px rgba(52, 211, 153, 0.14);
   }
   .tl-body {
     min-width: 0;
@@ -1844,33 +2048,54 @@
     flex-wrap: wrap;
     gap: 0.45rem;
   }
+  .tl-row.highlight .tl-event {
+    color: var(--accent-soft);
+  }
+  .tl-row.finished .tl-event {
+    color: #34d399;
+  }
   .tl-event {
-    font-size: 14.5px;
+    font-size: 13px;
     font-weight: 700;
     color: var(--text);
   }
-  .tl-target {
-    font-size: 12.5px;
+  .tl-subject {
+    font-size: 12px;
     font-weight: 600;
-    background: var(--chip);
-    color: #d5dae2;
+    color: var(--text-soft);
+  }
+  .tl-target {
+    font-size: 11px;
+    font-weight: 650;
+    background: rgba(var(--accent-rgb), 0.15);
+    border: 1px solid rgba(var(--accent-rgb), 0.3);
+    color: var(--accent-soft);
     border-radius: 8px;
-    padding: 0.12rem 0.45rem;
+    padding: 0.12rem 0.5rem;
+  }
+  .tl-row.finished .tl-target {
+    background: rgba(52, 211, 153, 0.15);
+    border-color: rgba(52, 211, 153, 0.3);
+    color: #6ee7b7;
   }
   .tl-check {
-    color: var(--teal);
+    color: #34d399;
     font-weight: 700;
   }
   .tl-note {
-    color: #cfd5de;
-    font-size: 13.5px;
+    color: var(--text-soft);
+    font-size: 12px;
     line-height: 1.5;
-    margin: 0.35rem 0 0;
+    margin: 0.4rem 0 0;
+    padding: 0.45rem 0.6rem;
+    border-left: 2px solid rgba(var(--accent-rgb), 0.35);
+    border-radius: 0 10px 10px 0;
+    background: rgba(255, 255, 255, 0.035);
     white-space: pre-wrap;
   }
   .tl-time {
     color: var(--dim);
-    font-size: 11.5px;
+    font-size: 10px;
     margin-top: 0.25rem;
   }
   .tl-actions {
@@ -1884,7 +2109,7 @@
   .tl-actions .btn-amber,
   .tl-actions .btn-ghost {
     padding: 0.55rem 0.9rem;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .no-session {
     padding: 0.4rem 0 0.2rem;
@@ -1897,8 +2122,8 @@
     margin-bottom: 0.65rem;
   }
   .review-text {
-    color: #d2d8e1;
-    font-size: 14px;
+    color: var(--text-soft);
+    font-size: 12.5px;
     line-height: 1.6;
     margin: 0;
     white-space: pre-wrap;
@@ -1921,14 +2146,14 @@
     gap: 0.4rem;
     align-items: center;
     color: var(--dim);
-    font-size: 12px;
+    font-size: 10.5px;
     margin-top: 0.65rem;
   }
   .link-btn {
     background: transparent;
     border: 0;
     color: var(--accent);
-    font-size: 12.5px;
+    font-size: 11px;
     font-weight: 600;
     padding: 0;
   }
@@ -1936,28 +2161,28 @@
     text-decoration: underline;
   }
   .link-btn.inline {
-    font-size: 12.5px;
+    font-size: 11px;
   }
   .kv {
     display: flex;
     justify-content: space-between;
     gap: 1rem;
-    font-size: 13.5px;
+    font-size: 12px;
     padding: 0.28rem 0;
   }
   .season-list {
     display: flex;
     flex-wrap: wrap;
     gap: 0.35rem 0.75rem;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .season-link {
     background: transparent;
     border: 0;
     padding: 0;
-    color: #cfd5de;
+    color: var(--text-soft);
     font-weight: 550;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .season-link:hover {
     color: var(--text);
@@ -1967,7 +2192,7 @@
     font-weight: 700;
   }
   .next-line {
-    font-size: 13px;
+    font-size: 11.5px;
     color: var(--muted);
     margin-top: 0.7rem;
   }
@@ -1987,7 +2212,7 @@
   .review-area {
     resize: vertical;
     line-height: 1.6;
-    font-size: 14.5px;
+    font-size: 13px;
     min-height: 150px;
   }
   .review-foot-row {
@@ -2002,8 +2227,8 @@
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    font-size: 13.5px;
-    color: #cfd5de;
+    font-size: 12px;
+    color: var(--text-soft);
     cursor: pointer;
   }
   .spoiler-check input {
@@ -2027,30 +2252,31 @@
     border: 0;
     padding: 0;
     font-family: inherit;
-    color: #cfd5de;
-    font-size: 13.5px;
+    color: var(--text-soft);
+    font-size: 12px;
     line-height: 1.55;
     margin: 0.45rem 0 0;
     white-space: pre-wrap;
   }
   .children-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1.2rem 0.9rem;
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+    gap: 1.1rem 0.75rem;
     margin-top: 1.1rem;
-  }
-  @media (min-width: 640px) {
-    .children-grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-  }
-  @media (min-width: 1100px) {
-    .children-grid {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-    }
   }
   .child-card {
     min-width: 0;
+  }
+  .child-card.reorderable {
+    cursor: grab;
+    border-radius: 14px;
+  }
+  .child-card.dragging {
+    opacity: 0.45;
+  }
+  .child-card.drag-over {
+    outline: 2px dashed rgba(var(--accent-rgb), 0.7);
+    outline-offset: 4px;
   }
   .child-card.dimmed .child-poster-btn :global(.poster) {
     opacity: 0.45;
@@ -2071,7 +2297,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.2rem;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     border-radius: 999px;
     padding: 0.18rem 0.5rem;
@@ -2083,18 +2309,18 @@
   }
   .next-badge {
     background: var(--accent);
-    color: #17110a;
+    color: var(--on-accent);
   }
   .child-title {
     margin-top: 0.55rem;
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 650;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .child-meta {
-    font-size: 12.5px;
+    font-size: 11px;
     color: var(--muted);
     margin-top: 0.15rem;
   }
@@ -2105,21 +2331,26 @@
     margin-top: 0.55rem;
   }
   .mini-btn {
-    background: var(--chip);
-    color: #dfe3ea;
-    border: 0;
-    border-radius: 9px;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    border-radius: 10px;
     padding: 0.32rem 0.55rem;
-    font-size: 11.5px;
-    font-weight: 600;
+    font-size: 10px;
+    font-weight: 550;
   }
   .mini-btn:hover {
-    background: var(--chip-hover);
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.05);
   }
   .mini-btn.amber {
-    background: var(--accent);
-    color: #17110a;
-    font-weight: 700;
+    background: rgba(var(--accent-rgb), 0.15);
+    border-color: rgba(var(--accent-rgb), 0.3);
+    color: var(--accent-soft);
+    font-weight: 650;
+  }
+  .mini-btn.amber:hover {
+    background: rgba(var(--accent-rgb), 0.25);
   }
   /* dialogs */
   .overlay {
@@ -2145,7 +2376,7 @@
     margin-bottom: 0.4rem;
   }
   .dialog h3 {
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 700;
     margin: 0;
   }
@@ -2165,7 +2396,7 @@
     line-height: 1.45;
   }
   .dialog-label {
-    font-size: 12px;
+    font-size: 10.5px;
     font-weight: 650;
     color: var(--muted);
     text-transform: uppercase;
@@ -2178,7 +2409,7 @@
     gap: 0.4rem;
   }
   .dialog .input-dark {
-    font-size: 15px;
+    font-size: 13px;
   }
   .full {
     width: 100%;
@@ -2209,7 +2440,7 @@
     display: block;
     text-align: center;
     color: var(--dim);
-    font-size: 11.5px;
+    font-size: 10px;
     margin-top: 0.45rem;
   }
   .edit-fields {
@@ -2222,7 +2453,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
-    font-size: 12.5px;
+    font-size: 11px;
     color: var(--muted);
     font-weight: 600;
     min-width: 0;
@@ -2233,7 +2464,7 @@
     color: var(--dim);
   }
   .field .input-dark {
-    font-size: 14px;
+    font-size: 12.5px;
     padding: 0.55rem 0.7rem;
   }
   .field textarea.input-dark {
@@ -2257,7 +2488,7 @@
   }
   .edited-note {
     color: #e8bd85;
-    font-size: 12.5px;
+    font-size: 11px;
     line-height: 1.45;
     margin: 0.65rem 0 0;
   }
@@ -2289,7 +2520,7 @@
     max-width: 760px;
   }
   .picker-title {
-    font-size: 11.5px;
+    font-size: 10px;
     font-weight: 700;
     color: var(--muted);
     text-transform: uppercase;
@@ -2301,7 +2532,7 @@
     gap: 0.4rem;
   }
   .collection-chip .cc-count {
-    font-size: 11.5px;
+    font-size: 10px;
     font-weight: 650;
     color: var(--dim);
     font-variant-numeric: tabular-nums;
@@ -2318,13 +2549,13 @@
   .new-collection .input-dark {
     flex: 1;
     min-width: 180px;
-    font-size: 14px;
+    font-size: 12.5px;
     padding: 0.55rem 0.75rem;
     background: var(--panel);
   }
   .new-collection .btn-amber {
     padding: 0.55rem 0.9rem;
-    font-size: 13.5px;
+    font-size: 12px;
   }
   .children-tab {
     display: flex;
@@ -2356,7 +2587,7 @@
   .manage-row .input-dark {
     flex: 1;
     min-width: 150px;
-    font-size: 14px;
+    font-size: 12.5px;
     padding: 0.55rem 0.75rem;
   }
   .manage-row .narrow-select {
@@ -2375,12 +2606,12 @@
   .manage-row .btn-amber,
   .manage-row .btn-ghost {
     padding: 0.55rem 0.9rem;
-    font-size: 13.5px;
+    font-size: 12px;
     white-space: nowrap;
   }
   .manage-hint {
     color: var(--dim);
-    font-size: 12px;
+    font-size: 10.5px;
     line-height: 1.45;
     margin: 0;
   }
@@ -2391,8 +2622,10 @@
   .mini-btn.danger {
     color: #f0b0b0;
     background: rgba(248, 113, 113, 0.1);
+    border-color: rgba(248, 113, 113, 0.22);
   }
   .mini-btn.danger:hover {
+    color: #fecaca;
     background: rgba(248, 113, 113, 0.2);
   }
   .mini-btn:disabled {

@@ -210,6 +210,8 @@ pub struct EventInfo {
     pub unit: Option<String>,
     pub note: Option<String>,
     pub at: i64,
+    /// For collection timelines: the child title the event belongs to.
+    pub media_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -176,6 +176,56 @@ pub fn add_to_list(conn: &Connection, list_id: &str, media_id: &str) -> Result<(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Replace the ranking order of a ranked list's items.
+/// `media_ids` must list every item currently in the list exactly once.
+pub fn reorder_list(conn: &Connection, list_id: &str, media_ids: &[String]) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let ranked: i64 = tx
+        .query_row(
+            "SELECT ranked FROM lists WHERE id = ?1 AND deleted_at IS NULL",
+            [list_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "List not found.".to_string())?;
+    if ranked == 0 {
+        return Err("Only ranked lists can be reordered.".into());
+    }
+    let existing: HashSet<String> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT media_id FROM list_items
+                 WHERE list_id = ?1 AND deleted_at IS NULL",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([list_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+    let incoming: HashSet<String> = media_ids.iter().cloned().collect();
+    if incoming.len() != media_ids.len() || incoming != existing {
+        return Err("The list items changed. Reload and try again.".into());
+    }
+    let now = now_ms();
+    for (idx, media_id) in media_ids.iter().enumerate() {
+        let pos = (idx + 1) as i64;
+        tx.execute(
+            "UPDATE list_items SET position = ?1, updated_at = ?2
+             WHERE list_id = ?3 AND media_id = ?4 AND deleted_at IS NULL",
+            params![pos, now, list_id, media_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.execute(
+        "UPDATE lists SET updated_at = ?1 WHERE id = ?2",
+        params![now, list_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 pub fn remove_from_list(conn: &Connection, list_id: &str, media_id: &str) -> Result<(), String> {
