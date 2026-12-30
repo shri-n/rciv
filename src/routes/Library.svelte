@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { push } from "svelte-spa-router";
+  import { push, router } from "svelte-spa-router";
   import { api, errorMessage, type Card, type LibraryFilter } from "$lib/api";
+  import { tagKindLabel } from "$lib/format";
   import Icon from "$components/Icon.svelte";
   import MediaCard from "$components/MediaCard.svelte";
 
@@ -38,12 +39,37 @@
   let view = $state<"grid" | "list">("grid");
   let favOnly = $state(false);
   let q = $state("");
+  let metaTag = $state<string | null>(null);
+  let metaTagKind = $state<string | null>(null);
+  let personalTag = $state<string | null>(null);
+  let lastQuery = "";
 
   let cards = $state<Card[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
 
-  const hasFilters = $derived(kind !== "all" || status !== "any" || favOnly || q.trim() !== "");
+  const hasFilters = $derived(
+    kind !== "all" || status !== "any" || favOnly || q.trim() !== "" || !!metaTag || !!personalTag,
+  );
+
+  $effect(() => {
+    const qs = router.querystring ?? "";
+    if (qs === lastQuery) return;
+    lastQuery = qs;
+    const params = new URLSearchParams(qs);
+    const nextTag = params.get("tag");
+    const nextKind = params.get("tagKind");
+    const nextPersonal = params.get("personalTag");
+    metaTag = nextTag;
+    metaTagKind = nextTag && nextKind ? nextKind : null;
+    personalTag = nextPersonal;
+    if (nextTag || nextPersonal) {
+      kind = "all";
+      status = "any";
+      favOnly = false;
+      q = "";
+    }
+  });
 
   $effect(() => {
     const f: LibraryFilter = {
@@ -53,7 +79,9 @@
       q: q.trim() || null,
       sort,
       list: null,
-      tag: null,
+      tag: personalTag,
+      metaTag,
+      metaTagKind,
     };
     let cancelled = false;
     loading = true;
@@ -81,6 +109,17 @@
     status = "any";
     favOnly = false;
     q = "";
+    metaTag = null;
+    metaTagKind = null;
+    personalTag = null;
+    if (router.querystring) push("/library");
+  }
+
+  function clearTag() {
+    metaTag = null;
+    metaTagKind = null;
+    personalTag = null;
+    if (router.querystring) push("/library");
   }
 </script>
 
@@ -132,6 +171,19 @@
         />
       </div>
     </div>
+    {#if metaTag || personalTag}
+      <div class="tag-filter-bar">
+        {#if personalTag}
+          <span class="muted text-xs">Personal tag</span>
+          <span class="chip active">{personalTag}</span>
+        {/if}
+        {#if metaTag}
+          <span class="muted text-xs">{metaTagKind ? tagKindLabel(metaTagKind) : "Imported tag"}</span>
+          <span class="chip active">{metaTag}</span>
+        {/if}
+        <button type="button" class="chip" onclick={clearTag}>Clear tag</button>
+      </div>
+    {/if}
   </div>
 
   {#if error}
@@ -180,6 +232,13 @@
   }
   .lib-controls {
     margin-top: 0.9rem;
+  }
+  .tag-filter-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.65rem;
   }
   .count {
     font-size: 12.5px;

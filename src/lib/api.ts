@@ -19,7 +19,9 @@ export const api = {
   editMedia: (mediaId: string, edit: Parameters<typeof commands.editMedia>[1]) =>
     unwrap(commands.editMedia(mediaId, edit)),
   resetMediaMetadata: (mediaId: string) => unwrap(commands.resetMediaMetadata(mediaId)),
+  refreshMediaMetadata: (mediaId: string) => unwrap(commands.refreshMediaMetadata(mediaId)),
   detail: (mediaId: string) => unwrap(commands.detail(mediaId)),
+  setEntryTags: (mediaId: string, tags: string[]) => unwrap(commands.setEntryTags(mediaId, tags)),
   linkChild: (parentId: string, childId: string, kind: string, position: number | null = null, chronoPosition: number | null = null) =>
     unwrap(commands.linkChild(parentId, childId, kind, position, chronoPosition)),
   unlinkChild: (parentId: string, childId: string, kind: string) => unwrap(commands.unlinkChild(parentId, childId, kind)),
@@ -39,16 +41,22 @@ export const api = {
   logProgress: (sessionId: string, value: number, season: number | null = null, note: string | null = null, at: number | null = null) =>
     unwrap(commands.logProgress(sessionId, value, season, note, at)),
   addNote: (sessionId: string, note: string, at: number | null = null) => unwrap(commands.addNote(sessionId, note, at)),
-  setStatus: (mediaId: string, status: string) => unwrap(commands.setStatus(mediaId, status)),
-  startRewatch: (mediaId: string) => unwrap(commands.startRewatch(mediaId)),
+  setStatus: (mediaId: string, status: string, at: number | null = null) =>
+    unwrap(commands.setStatus(mediaId, status, at)),
+  startRewatch: (mediaId: string, at: number | null = null) => unwrap(commands.startRewatch(mediaId, at)),
+  updateEventAt: (eventId: string, at: number) => unwrap(commands.updateEventAt(eventId, at)),
   saveReview: (sessionId: string, rating: number | null, review: string | null, spoiler: boolean) =>
     unwrap(commands.saveReview(sessionId, rating, review, spoiler)),
   setFavorite: (mediaId: string, favorite: boolean) => unwrap(commands.setFavorite(mediaId, favorite)),
   deleteEntry: (mediaId: string) => unwrap(commands.deleteEntry(mediaId)),
   diary: (includeProgress: boolean) => unwrap(commands.diary(includeProgress)),
   stats: (period: string, from: number | null = null, to: number | null = null) => unwrap(commands.stats(period, from, to)),
+  timeline: (period: string, from: number | null = null, to: number | null = null) =>
+    unwrap(commands.timeline(period, from, to)),
   lists: () => unwrap(commands.lists()),
-  createList: (name: string, description: string | null, ranked: boolean) => unwrap(commands.createList(name, description, ranked)),
+  createList: (name: string, description: string | null, ranked: boolean, pinned: boolean) =>
+    unwrap(commands.createList(name, description, ranked, pinned)),
+  setListPinned: (listId: string, pinned: boolean) => unwrap(commands.setListPinned(listId, pinned)),
   deleteList: (listId: string) => unwrap(commands.deleteList(listId)),
   listDetail: (listId: string) => unwrap(commands.listDetail(listId)),
   addToList: (listId: string, mediaId: string) => unwrap(commands.addToList(listId, mediaId)),

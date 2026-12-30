@@ -1,9 +1,9 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use super::{new_id, now_ms};
+use super::{get_meta, new_id, now_ms, set_meta};
 use crate::api::{SearchDraft, SeasonDraft};
-use crate::models::{CustomMediaDraft, Fact, MediaEdit, SearchHit};
+use crate::models::{CustomMediaDraft, Fact, MediaEdit, MediaTag, SearchHit};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +98,138 @@ pub fn data_json(
             .collect(),
     };
     serde_json::to_string(&data).unwrap_or_else(|_| "{}".into())
+}
+
+/// Replace the imported metadata tags for a media row. Soft-deletes stale rows
+/// while reusing existing `(media_id, kind, name)` rows via upsert.
+pub fn sync_media_tags(
+    conn: &Connection,
+    media_id: &str,
+    tags: &[(String, String)],
+) -> Result<(), String> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE media_tags SET deleted_at = ?1, updated_at = ?1
+         WHERE media_id = ?2 AND deleted_at IS NULL",
+        params![now, media_id],
+    )
+    .map_err(|e| format!("Could not update tags: {e}"))?;
+    for (kind, name) in tags {
+        let kind = kind.trim();
+        let name = name.trim();
+        if kind.is_empty() || name.is_empty() {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO media_tags (id, media_id, kind, name, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL)
+             ON CONFLICT(media_id, kind, name) DO UPDATE SET
+               updated_at = excluded.updated_at, deleted_at = NULL",
+            params![new_id(), media_id, kind, name, now],
+        )
+        .map_err(|e| format!("Could not save tags: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Replace only one tag kind (used when locally edited genres change).
+fn sync_tag_kind(
+    conn: &Connection,
+    media_id: &str,
+    kind: &str,
+    names: &[String],
+) -> Result<(), String> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE media_tags SET deleted_at = ?1, updated_at = ?1
+         WHERE media_id = ?2 AND kind = ?3 AND deleted_at IS NULL",
+        params![now, media_id, kind],
+    )
+    .map_err(|e| format!("Could not update tags: {e}"))?;
+    for name in names {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO media_tags (id, media_id, kind, name, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL)
+             ON CONFLICT(media_id, kind, name) DO UPDATE SET
+               updated_at = excluded.updated_at, deleted_at = NULL",
+            params![new_id(), media_id, kind, name, now],
+        )
+        .map_err(|e| format!("Could not save tags: {e}"))?;
+    }
+    Ok(())
+}
+
+fn tags_from_draft(d: &SearchDraft) -> Vec<(String, String)> {
+    let mut tags = d.tags.clone();
+    for g in &d.genres {
+        let g = g.trim();
+        if g.is_empty() {
+            continue;
+        }
+        if !tags
+            .iter()
+            .any(|(k, n)| k == "genre" && n.eq_ignore_ascii_case(g))
+        {
+            tags.push(("genre".to_string(), g.to_string()));
+        }
+    }
+    tags
+}
+
+pub fn load_media_tags(conn: &Connection, media_id: &str) -> Result<Vec<MediaTag>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT kind, name FROM media_tags
+             WHERE media_id = ?1 AND deleted_at IS NULL
+             ORDER BY kind ASC, name COLLATE NOCASE ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([media_id], |r| {
+            Ok(MediaTag {
+                kind: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
+}
+
+/// One-time backfill of genre tags for media cached before metadata tags existed.
+pub fn backfill_genre_tags(conn: &Connection) -> rusqlite::Result<()> {
+    if get_meta(conn, "media_tags_backfilled").is_some() {
+        return Ok(());
+    }
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT id, data FROM media WHERE deleted_at IS NULL AND data IS NOT NULL")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        mapped.filter_map(|r| r.ok()).collect()
+    };
+    let now = now_ms();
+    for (id, data) in rows {
+        let Ok(parsed) = serde_json::from_str::<MediaData>(&data) else {
+            continue;
+        };
+        for genre in parsed.genres {
+            let genre = genre.trim();
+            if genre.is_empty() {
+                continue;
+            }
+            conn.execute(
+                "INSERT INTO media_tags (id, media_id, kind, name, updated_at, deleted_at)
+                 VALUES (?1, ?2, 'genre', ?3, ?4, NULL)
+                 ON CONFLICT(media_id, kind, name) DO UPDATE SET deleted_at = NULL, updated_at = excluded.updated_at",
+                params![new_id(), id, genre, now],
+            )?;
+        }
+    }
+    set_meta(conn, "media_tags_backfilled", "1")?;
+    Ok(())
 }
 
 pub fn get_media(conn: &Connection, id: &str) -> Result<Option<MediaRow>, String> {
@@ -228,6 +360,23 @@ fn upsert_draft_inner(conn: &Connection, d: &SearchDraft, force: bool) -> Result
     if force {
         conn.execute("UPDATE media SET edited = 0 WHERE id = ?1", [&id])
             .map_err(|e| e.to_string())?;
+    }
+
+    let incoming_tags = tags_from_draft(d);
+    if d.detailed {
+        sync_media_tags(conn, &id, &incoming_tags)?;
+    } else if !incoming_tags.is_empty() {
+        // Search hits only seed tags when nothing richer is cached yet.
+        let existing: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media_tags WHERE media_id = ?1 AND deleted_at IS NULL",
+                [&id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if existing == 0 {
+            sync_media_tags(conn, &id, &incoming_tags)?;
+        }
     }
 
     if !d.seasons.is_empty() {
@@ -433,6 +582,7 @@ pub fn add_custom(conn: &Connection, draft: &CustomMediaDraft) -> Result<String,
         ],
     )
     .map_err(|e| format!("Could not save media: {e}"))?;
+    sync_tag_kind(conn, &id, "genre", &draft.genres)?;
     ensure_entry(conn, &id)?;
     Ok(id)
 }
@@ -531,6 +681,7 @@ pub fn edit_media(conn: &Connection, media_id: &str, edit: &MediaEdit) -> Result
         ],
     )
     .map_err(|e| format!("Could not save edits: {e}"))?;
+    sync_tag_kind(conn, media_id, "genre", &data.genres)?;
     // bump the library entry so "Recently updated" reflects the edit
     conn.execute(
         "UPDATE entries SET updated_at = ?1 WHERE media_id = ?2 AND deleted_at IS NULL",

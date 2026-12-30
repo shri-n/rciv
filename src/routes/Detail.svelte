@@ -10,15 +10,32 @@
     type EventInfo,
     type ListSummary,
     type MediaEdit,
+    type MediaTag,
     type SeasonProgress,
   } from "$lib/api";
-  import { eventDetail, eventTitle, fmtDate, fmtNumber, kindLabel, statusLabel, trimmed } from "$lib/format";
+  import {
+    eventDetail,
+    eventTitle,
+    fmtDate,
+    fmtNumber,
+    fromDateInput,
+    kindLabel,
+    rewatchLabel,
+    statusLabel,
+    tagKindLabel,
+    tagKindOrder,
+    toDateInput,
+    todayInput,
+    trimmed,
+  } from "$lib/format";
   import { toast, toastError } from "$lib/toast.svelte";
   import Icon from "$components/Icon.svelte";
   import Poster from "$components/Poster.svelte";
   import ProgressBar from "$components/ProgressBar.svelte";
   import Stars from "$components/Stars.svelte";
   import NoteDialog from "$components/NoteDialog.svelte";
+  import DateField from "$components/DateField.svelte";
+  import SearchableSelect from "$components/SearchableSelect.svelte";
   import { detailOrigin } from "$lib/nav.svelte";
 
   let { params = {} as Record<string, string> } = $props();
@@ -41,6 +58,29 @@
   const progress = $derived(d?.progress ?? null);
   const session = $derived(d?.session ?? null);
   const seasons = $derived(progress?.seasons ?? []);
+  const tagGroups = $derived.by(() => {
+    if (!media) return [] as { kind: string; label: string; tags: MediaTag[] }[];
+    const groups = new Map<string, MediaTag[]>();
+    for (const tag of media.tags) {
+      if (!tag.name.trim()) continue;
+      const list = groups.get(tag.kind) ?? [];
+      list.push(tag);
+      groups.set(tag.kind, list);
+    }
+    return [...groups.entries()]
+      .map(([kind, tags]) => ({
+        kind,
+        label: tagKindLabel(kind),
+        tags: [...tags].sort((a, b) => a.name.localeCompare(b.name)),
+      }))
+      .sort((a, b) => tagKindOrder(a.kind) - tagKindOrder(b.kind) || a.label.localeCompare(b.label));
+  });
+  function openTag(tag: MediaTag) {
+    const p = new URLSearchParams();
+    p.set("tag", tag.name);
+    p.set("tagKind", tag.kind);
+    push(`/library?${p.toString()}`);
+  }
   const currentSeason = $derived(seasons.find((s) => s.season === progress?.currentSeason) ?? null);
   const quickStep = $derived.by(() => {
     switch (media?.unit) {
@@ -57,7 +97,7 @@
   const quickLabel = $derived.by(() => {
     if (!entry) return "";
     if (!session) return "Start";
-    if (session.status === "completed") return "Rewatch ↻";
+    if (session.status === "completed") return `${rewatchLabel(media?.type)} ↻`;
     switch (media?.unit) {
       case "ep":
         return "+1 ep";
@@ -212,16 +252,86 @@
   }
 
   // --- status / library actions --------------------------------------------
-  async function setStatus(status: string) {
+  async function setStatus(status: string, at: number | null = null) {
     if (busy) return;
     busy = true;
     try {
-      await api.setStatus(mediaId, status);
+      await api.setStatus(mediaId, status, at);
       await reload();
     } catch (e) {
       toastError(e);
     } finally {
       busy = false;
+    }
+  }
+
+  // Start dialog: pick the day a run (or rewatch) actually began.
+  let startOpen = $state(false);
+  let startDate = $state(todayInput());
+  let startBusy = $state(false);
+  let startRewatch = $state(false);
+
+  function openStart(rewatch = false) {
+    if (busy) return;
+    startRewatch = rewatch;
+    startDate = todayInput();
+    startOpen = true;
+  }
+
+  async function saveStart() {
+    if (startBusy) return;
+    const at = fromDateInput(startDate);
+    if (at == null) {
+      toast("Choose a valid date.", "error");
+      return;
+    }
+    startBusy = true;
+    try {
+      if (startRewatch) {
+        await api.startRewatch(mediaId, at);
+        toast("New run started", "success");
+      } else {
+        await api.setStatus(mediaId, "active", at);
+      }
+      startOpen = false;
+      await reload();
+      if (startRewatch) tab = "journey";
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      startBusy = false;
+    }
+  }
+
+  // Completion dialog: lets you pick the day you actually watched/read it.
+  let completeOpen = $state(false);
+  let completeDate = $state(todayInput());
+  let completeBusy = $state(false);
+
+  function openComplete() {
+    if (!entry || busy) return;
+    completeDate = todayInput();
+    completeOpen = true;
+  }
+
+  async function saveComplete() {
+    if (!entry || completeBusy) return;
+    const at = fromDateInput(completeDate);
+    if (at == null) {
+      toast("Choose a valid date.", "error");
+      return;
+    }
+    completeBusy = true;
+    try {
+      await api.setStatus(mediaId, "completed", at);
+      completeOpen = false;
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      completeBusy = false;
     }
   }
 
@@ -281,26 +391,15 @@
     }
   }
 
-  async function rewatch() {
-    if (busy) return;
-    busy = true;
-    try {
-      await api.startRewatch(mediaId);
-      toast("New run started", "success");
-      await reload();
-      tab = "journey";
-    } catch (e) {
-      toastError(e);
-    } finally {
-      busy = false;
-    }
+  function rewatch() {
+    openStart(true);
   }
 
   // --- progress actions -----------------------------------------------------
   async function doQuickLog() {
     if (!entry || busy) return;
     if (!session) {
-      await setStatus("active");
+      openStart();
       return;
     }
     if (session.status === "completed") {
@@ -308,7 +407,7 @@
       return;
     }
     if (media?.unit === "min") {
-      await setStatus("completed");
+      openComplete();
       return;
     }
     busy = true;
@@ -342,10 +441,12 @@
   let throughOpen = $state(false);
   let tSeason = $state(1);
   let tValue = $state(1);
+  let tDate = $state(todayInput());
   let tBusy = $state(false);
 
   function openThrough(season?: number, value?: number) {
     if (!session) return;
+    tDate = todayInput();
     if (seasons.length > 0) {
       tSeason = season ?? currentSeason?.season ?? seasons[0].season;
       const target = seasons.find((s) => s.season === tSeason);
@@ -365,9 +466,14 @@
       toast("Enter a valid number.", "error");
       return;
     }
+    const at = fromDateInput(tDate);
+    if (at == null) {
+      toast("Choose a valid date.", "error");
+      return;
+    }
     tBusy = true;
     try {
-      await api.logProgress(session.id, Math.floor(tValue), seasons.length > 0 ? tSeason : null, null, null);
+      await api.logProgress(session.id, Math.floor(tValue), seasons.length > 0 ? tSeason : null, null, at);
       throughOpen = false;
       await reload();
     } catch (e) {
@@ -378,10 +484,46 @@
     }
   }
 
+  // Edit a single timeline event's date.
+  let eventDateOpen = $state(false);
+  let eventDateId = $state("");
+  let eventDateValue = $state(todayInput());
+  let eventDateTitle = $state("");
+  let eventDateBusy = $state(false);
+
+  function openEventDate(ev: EventInfo) {
+    eventDateId = ev.id;
+    eventDateValue = toDateInput(ev.at);
+    eventDateTitle = `${eventTitle({ type: ev.type })}${ev.mediaTitle ? ` · ${ev.mediaTitle}` : ""}`;
+    eventDateOpen = true;
+  }
+
+  async function saveEventDate() {
+    if (!eventDateId || eventDateBusy) return;
+    const at = fromDateInput(eventDateValue);
+    if (at == null) {
+      toast("Choose a valid date.", "error");
+      return;
+    }
+    eventDateBusy = true;
+    try {
+      await api.updateEventAt(eventDateId, at);
+      eventDateOpen = false;
+      toast("Date updated", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      eventDateBusy = false;
+    }
+  }
+
   // --- edit metadata ---------------------------------------------------------
   let editOpen = $state(false);
   let editBusy = $state(false);
   let resetBusy = $state(false);
+  let refreshBusy = $state(false);
   let eTitle = $state("");
   let eYear = $state("");
   let eTotal = $state("");
@@ -455,6 +597,21 @@
     }
   }
 
+  async function refreshMetadata() {
+    if (!media || refreshBusy) return;
+    refreshBusy = true;
+    try {
+      await api.refreshMediaMetadata(mediaId);
+      editOpen = false;
+      toast("Metadata refreshed", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      refreshBusy = false;
+    }
+  }
+
   async function resetMetadata() {
     if (!media || resetBusy) return;
     resetBusy = true;
@@ -507,9 +664,15 @@
         seasons.length > 0),
   );
   const availableChildren = $derived(
-    libraryCards.filter(
-      (c) => c.id !== mediaId && c.type !== "season" && !(d?.children ?? []).some((ch) => ch.id === c.id),
-    ),
+    libraryCards
+      .filter(
+        (c) => c.id !== mediaId && c.type !== "season" && !(d?.children ?? []).some((ch) => ch.id === c.id),
+      )
+      .map((c) => ({
+        value: c.id,
+        label: c.title,
+        hint: kindLabel(c.type),
+      })),
   );
 
   async function loadLibraryCards() {
@@ -522,6 +685,8 @@
         sort: "title",
         list: null,
         tag: null,
+        metaTag: null,
+        metaTagKind: null,
       });
     } catch {
       // the picker simply stays empty; the detail view still works
@@ -550,6 +715,7 @@
   async function toggleCollections() {
     collectionsOpen = !collectionsOpen;
     listsOpen = false;
+    tagsOpen = false;
     if (collectionsOpen) await loadCollectionLinks();
   }
 
@@ -784,6 +950,55 @@
     }
   }
 
+  // --- personal tags --------------------------------------------------------
+  let tagsOpen = $state(false);
+  let newTag = $state("");
+  let tagBusy = $state(false);
+
+  function toggleTags() {
+    tagsOpen = !tagsOpen;
+    listsOpen = false;
+    collectionsOpen = false;
+  }
+
+  function openPersonalTag(name: string) {
+    const p = new URLSearchParams();
+    p.set("personalTag", name);
+    push(`/library?${p.toString()}`);
+  }
+
+  async function savePersonalTags(next: string[]) {
+    if (!entry || tagBusy) return;
+    tagBusy = true;
+    try {
+      const saved = await api.setEntryTags(mediaId, next);
+      if (d) d = { ...d, personalTags: saved };
+    } catch (e) {
+      toastError(e);
+    } finally {
+      tagBusy = false;
+    }
+  }
+
+  async function addPersonalTag() {
+    const parts = newTag
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (!parts.length || !d) return;
+    const next = [...d.personalTags];
+    for (const part of parts) {
+      if (!next.some((t) => t.toLowerCase() === part.toLowerCase())) next.push(part);
+    }
+    newTag = "";
+    await savePersonalTags(next);
+  }
+
+  async function removePersonalTag(name: string) {
+    if (!d) return;
+    await savePersonalTags(d.personalTags.filter((t) => t !== name));
+  }
+
   // --- lists ----------------------------------------------------------------
   let listsOpen = $state(false);
   let allLists = $state<ListSummary[]>([]);
@@ -792,6 +1007,7 @@
   async function toggleLists() {
     listsOpen = !listsOpen;
     collectionsOpen = false;
+    tagsOpen = false;
     if (listsOpen) {
       try {
         allLists = await api.lists();
@@ -837,6 +1053,7 @@
   const canRewatch = $derived(
     !!entry && !!session && (session.status === "completed" || session.status === "dropped"),
   );
+  const throughLabel = $derived(media?.type === "book" ? "Read through…" : "Watched through…");
 </script>
 
 {#if loading && !d}
@@ -868,7 +1085,18 @@
                 aria-label="Status"
                 value={entry.status}
                 disabled={busy}
-                onchange={(e) => setStatus(e.currentTarget.value)}
+                onchange={(e) => {
+                  const next = e.currentTarget.value;
+                  if (next === "active" && (!session || session.status === "completed")) {
+                    e.currentTarget.value = entry.status;
+                    openStart(session?.status === "completed");
+                  } else if (next === "completed") {
+                    e.currentTarget.value = entry.status;
+                    openComplete();
+                  } else {
+                    void setStatus(next);
+                  }
+                }}
               >
                 <option value="planned">Planned</option>
                 <option value="active">Active</option>
@@ -892,6 +1120,9 @@
                 <Icon name="lists" size={15} /> Collection
               </button>
             {/if}
+            <button type="button" class="chip" onclick={toggleTags} title="Add or remove personal tags">
+              <Icon name="bookmark" size={15} /> Tags
+            </button>
             <button type="button" class="chip" onclick={openEdit} title="Edit title, poster and other details">
               <Icon name="note" size={15} /> Edit
             </button>
@@ -965,6 +1196,45 @@
           </div>
         {/if}
 
+        {#if tagsOpen && entry}
+          <div class="list-picker tag-picker panel fade-up">
+            <span class="muted text-sm">Personal tags</span>
+            {#if d.personalTags.length === 0}
+              <span class="muted text-sm">No personal tags yet — add one below.</span>
+            {:else}
+              {#each d.personalTags as t (t)}
+                <span class="chip personal-tag-edit">
+                  {t}
+                  <button
+                    type="button"
+                    class="tag-remove-btn"
+                    onclick={() => removePersonalTag(t)}
+                    disabled={tagBusy}
+                    aria-label={`Remove tag ${t}`}
+                    title="Remove tag"
+                  >
+                    <Icon name="x" size={12} />
+                  </button>
+                </span>
+              {/each}
+            {/if}
+            <form class="tag-add-form" onsubmit={(e) => { e.preventDefault(); addPersonalTag(); }}>
+              <input
+                class="input-dark tag-add-input"
+                type="text"
+                bind:value={newTag}
+                placeholder="Add a tag… (comma separated for several)"
+                maxlength="80"
+                autocomplete="off"
+                aria-label="New personal tag"
+              />
+              <button type="submit" class="btn-amber" disabled={tagBusy || !newTag.trim()}>
+                {tagBusy ? "Saving…" : "Add"}
+              </button>
+            </form>
+          </div>
+        {/if}
+
         {#if progress && entry && !(media.type === "collection" && (progress.total ?? 0) === 0)}
           <div class="progress-block">
             <div class="progress-line">
@@ -1015,10 +1285,57 @@
           {:else}
             <p class="muted text-sm">No description available yet.</p>
           {/if}
-          {#if media.genres.length > 0}
+          {#if entry || tagGroups.length > 0}
+            <div class="tag-groups">
+              {#if entry}
+                <div class="tag-group personal-tag-group">
+                  <span class="tag-kind">Personal tags</span>
+                  <div class="tag-list">
+                    {#each d.personalTags as t (t)}
+                      <button
+                        type="button"
+                        class="tag-chip personal-tag-chip"
+                        onclick={() => openPersonalTag(t)}
+                        title={`Show all library items with personal tag ${t}`}
+                      >
+                        {t}
+                      </button>
+                    {/each}
+                    <button
+                      type="button"
+                      class="tag-chip add-tag-chip"
+                      onclick={toggleTags}
+                      title="Add or remove personal tags"
+                    >
+                      <Icon name="plus" size={11} /> {d.personalTags.length ? "Edit tags" : "Add tag"}
+                    </button>
+                  </div>
+                </div>
+              {/if}
+              {#each tagGroups as group (group.kind)}
+                <div class="tag-group">
+                  <span class="tag-kind">{group.label}</span>
+                  <div class="tag-list">
+                    {#each group.tags as t (`${t.kind}:${t.name}`)}
+                      <button
+                        type="button"
+                        class="tag-chip"
+                        onclick={() => openTag(t)}
+                        title={`Show all library items tagged ${t.name}`}
+                      >
+                        {t.name}
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {:else if media.genres.length > 0}
             <div class="genre-row">
               {#each media.genres as g}
-                <span class="genre-chip">{g}</span>
+                <button type="button" class="genre-chip" onclick={() => openTag({ kind: "genre", name: g })}>
+                  {g}
+                </button>
               {/each}
             </div>
           {/if}
@@ -1117,7 +1434,12 @@
                     {#if ev.note}
                       <p class="tl-note">{ev.note}</p>
                     {/if}
-                    <div class="tl-time">{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</div>
+                    <div class="tl-time">
+                      <span>{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</span>
+                      <button type="button" class="tl-date-btn" onclick={() => openEventDate(ev)} title="Change this date">
+                        Change date
+                      </button>
+                    </div>
                   </div>
                 </div>
               {/each}
@@ -1141,8 +1463,8 @@
             <div class="no-session">
               <p class="muted text-sm">You haven’t started this yet.</p>
               <div class="flex gap-2 flex-wrap mt-3">
-                <button type="button" class="btn-amber" onclick={() => setStatus("active")} disabled={busy}>Start</button>
-                <button type="button" class="btn-ghost" onclick={() => setStatus("completed")} disabled={busy}>Mark finished</button>
+                <button type="button" class="btn-amber" onclick={() => openStart()} disabled={busy}>Start</button>
+                <button type="button" class="btn-ghost" onclick={openComplete} disabled={busy}>Mark finished</button>
               </div>
             </div>
           {:else}
@@ -1153,7 +1475,7 @@
             <div class="tl-actions">
               <button type="button" class="btn-amber" onclick={doQuickLog} disabled={busy}>{quickLabel}</button>
               <button type="button" class="btn-ghost" onclick={openNote} disabled={busy}><Icon name="note" size={14} /> Note</button>
-              <button type="button" class="btn-ghost" onclick={() => openThrough()} disabled={busy}>Watched through…</button>
+              <button type="button" class="btn-ghost" onclick={() => openThrough()} disabled={busy}>{throughLabel}</button>
               {#if seasons.length > 0 && currentSeason && currentSeason.total}
                 <button type="button" class="btn-ghost" onclick={() => finishSeason(currentSeason)} disabled={busy}>
                   Finish season {currentSeason.season}
@@ -1164,7 +1486,7 @@
             <div class="tl-actions">
               <button type="button" class="btn-ghost" onclick={openNote}><Icon name="note" size={14} /> Note</button>
               {#if canRewatch}
-                <button type="button" class="btn-amber" onclick={rewatch} disabled={busy}>↻ Rewatch</button>
+                <button type="button" class="btn-amber" onclick={rewatch} disabled={busy}>↻ {rewatchLabel(media.type)}</button>
               {/if}
             </div>
           {/if}
@@ -1206,7 +1528,7 @@
               <span class="flex items-center gap-2">
                 {d.sessionsCount}
                 {#if canRewatch}
-                  <button type="button" class="link-btn inline" onclick={rewatch} disabled={busy}>Rewatch ↻</button>
+                  <button type="button" class="link-btn inline" onclick={rewatch} disabled={busy}>{rewatchLabel(media.type)} ↻</button>
                 {/if}
               </span>
             </div>
@@ -1272,7 +1594,7 @@
             {:else}
               <p class="muted text-sm">Start this title to rate it and write a review.</p>
               {#if entry}
-                <button type="button" class="btn-amber mt-3" onclick={() => setStatus("active")} disabled={busy}>Start</button>
+                <button type="button" class="btn-amber mt-3" onclick={() => openStart()} disabled={busy}>Start</button>
               {/if}
             {/if}
           {/if}
@@ -1288,7 +1610,7 @@
               {#each [...d.reviews].reverse() as r (r.sessionId)}
                 <div class="history-item">
                   <div class="flex items-center justify-between gap-2">
-                    <span class="font-semibold text-sm">Run {r.number}{r.number > 1 ? " · rewatch" : ""}</span>
+                    <span class="font-semibold text-sm">Run {r.number}{r.number > 1 ? ` · ${rewatchLabel(media.type).toLowerCase()}` : ""}</span>
                     <Stars value={r.rating} size="0.85rem" label={false} />
                   </div>
                   {#if r.review}
@@ -1323,12 +1645,12 @@
               <span class="muted text-xs">{d.children.length} item{d.children.length === 1 ? "" : "s"}</span>
             </div>
             <div class="manage-row">
-              <select class="input-dark" bind:value={addChildId} aria-label="Add an existing title from your library">
-                <option value="">Add an existing title from your library…</option>
-                {#each availableChildren as c (c.id)}
-                  <option value={c.id}>{c.title} ({kindLabel(c.type)})</option>
-                {/each}
-              </select>
+              <SearchableSelect
+                bind:value={addChildId}
+                options={availableChildren}
+                placeholder="Add an existing title from your library…"
+                ariaLabel="Add an existing title from your library"
+              />
               <button type="button" class="btn-amber" disabled={!addChildId || childBusy} onclick={addExistingChild}>
                 Add
               </button>
@@ -1489,7 +1811,7 @@
   <div class="overlay" role="presentation" onclick={() => (throughOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") throughOpen = false; }}>
     <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
       <div class="dialog-head">
-        <h3>Watched through…</h3>
+        <h3>{throughLabel}</h3>
         <button type="button" class="icon-btn" aria-label="Close" onclick={() => (throughOpen = false)}>
           <Icon name="x" size={18} />
         </button>
@@ -1523,10 +1845,84 @@
         <input class="input-dark" type="number" min="0" max={media?.total ?? undefined} bind:value={tValue} />
       {/if}
 
+      <div class="dialog-label">Date</div>
+      <DateField bind:value={tDate} />
+
       <div class="dialog-foot">
         <button type="button" class="btn-ghost" onclick={() => (throughOpen = false)}>Cancel</button>
         <button type="button" class="btn-amber" onclick={saveThrough} disabled={tBusy}>
           {tBusy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if startOpen && entry}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (startOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") startOpen = false; }}>
+    <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>{startRewatch ? `Start a ${rewatchLabel(media?.type).toLowerCase()}` : "Start"}</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (startOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">The day you started. Defaults to today.</p>
+      <div class="dialog-label">Started on</div>
+      <DateField bind:value={startDate} />
+      <div class="dialog-foot">
+        <button type="button" class="btn-ghost" onclick={() => (startOpen = false)}>Cancel</button>
+        <button type="button" class="btn-amber" onclick={saveStart} disabled={startBusy}>
+          {startBusy ? "Saving…" : startRewatch ? `Start ${rewatchLabel(media?.type).toLowerCase()}` : "Start"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if completeOpen && entry}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (completeOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") completeOpen = false; }}>
+    <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Mark finished</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (completeOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">
+        {media?.type === "movie" ? "The day you watched it." : "The day you finished it."} Defaults to today.
+      </p>
+      <div class="dialog-label">Watched on</div>
+      <DateField bind:value={completeDate} />
+      <div class="dialog-foot">
+        <button type="button" class="btn-ghost" onclick={() => (completeOpen = false)}>Cancel</button>
+        <button type="button" class="btn-amber" onclick={saveComplete} disabled={completeBusy}>
+          {completeBusy ? "Saving…" : "Mark finished"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if eventDateOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (eventDateOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") eventDateOpen = false; }}>
+    <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Change date</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (eventDateOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">{eventDateTitle}</p>
+      <div class="dialog-label">Date</div>
+      <DateField bind:value={eventDateValue} />
+      <div class="dialog-foot">
+        <button type="button" class="btn-ghost" onclick={() => (eventDateOpen = false)}>Cancel</button>
+        <button type="button" class="btn-amber" onclick={saveEventDate} disabled={eventDateBusy}>
+          {eventDateBusy ? "Saving…" : "Save"}
         </button>
       </div>
     </div>
@@ -1585,10 +1981,16 @@
       </div>
 
       <div class="dialog-foot edit-foot">
-        {#if media.edited && media.source !== "custom"}
-          <button type="button" class="btn-ghost reset-btn" onclick={resetMetadata} disabled={resetBusy || editBusy}>
-            {resetBusy ? "Restoring…" : "Reset to imported data"}
-          </button>
+        {#if media.source !== "custom"}
+          {#if media.edited}
+            <button type="button" class="btn-ghost reset-btn" onclick={resetMetadata} disabled={resetBusy || editBusy}>
+              {resetBusy ? "Restoring…" : "Reset to imported data"}
+            </button>
+          {:else}
+            <button type="button" class="btn-ghost reset-btn" onclick={refreshMetadata} disabled={refreshBusy || editBusy}>
+              {refreshBusy ? "Refreshing…" : "Refresh from source"}
+            </button>
+          {/if}
         {/if}
         <div class="edit-foot-actions">
           <button type="button" class="btn-ghost" onclick={() => (editOpen = false)}>Cancel</button>
@@ -1879,8 +2281,126 @@
     background: var(--chip);
     color: #d5dae2;
     font-size: 11px;
+    border: 0;
     border-radius: 999px;
     padding: 0.25rem 0.7rem;
+    cursor: pointer;
+  }
+  .genre-chip:hover {
+    background: rgba(var(--accent-rgb), 0.22);
+    color: var(--text);
+  }
+  .tag-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    margin-bottom: 1rem;
+  }
+  .tag-group {
+    display: grid;
+    grid-template-columns: 132px 1fr;
+    gap: 0.6rem;
+    align-items: start;
+  }
+  .tag-kind {
+    font-size: 10px;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 650;
+    padding-top: 0.32rem;
+  }
+  .tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .tag-chip {
+    background: var(--chip);
+    color: #d5dae2;
+    font-size: 11px;
+    border: 0;
+    border-radius: 999px;
+    padding: 0.25rem 0.7rem;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .tag-chip:hover {
+    background: rgba(var(--accent-rgb), 0.22);
+    color: var(--text);
+  }
+  .personal-tag-group {
+    padding-bottom: 0.65rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .tag-chip.personal-tag-chip {
+    background: rgba(var(--accent-rgb), 0.14);
+    color: var(--accent-soft);
+    border: 1px solid rgba(var(--accent-rgb), 0.26);
+  }
+  .tag-chip.personal-tag-chip:hover {
+    background: rgba(var(--accent-rgb), 0.24);
+  }
+  .tag-chip.add-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    background: transparent;
+    color: var(--muted);
+    border: 1px dashed rgba(255, 255, 255, 0.16);
+  }
+  .tag-chip.add-tag-chip:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .tag-picker {
+    align-items: center;
+  }
+  .personal-tag-edit {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    cursor: default;
+  }
+  .tag-remove-btn {
+    display: inline-flex;
+    align-items: center;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .tag-remove-btn:hover {
+    color: var(--danger);
+  }
+  .tag-add-form {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex: 1 1 240px;
+    min-width: 200px;
+  }
+  .tag-add-input {
+    flex: 1;
+    min-width: 120px;
+    height: 34px;
+    font-size: 12px;
+    padding: 0 0.65rem;
+    background: var(--panel);
+  }
+  .tag-add-form .btn-amber {
+    padding: 0.45rem 0.8rem;
+    font-size: 12px;
+  }
+  @media (max-width: 560px) {
+    .tag-group {
+      grid-template-columns: 1fr;
+      gap: 0.25rem;
+    }
+    .tag-kind {
+      padding-top: 0;
+    }
   }
   .entry-facts {
     display: flex;
@@ -2097,6 +2617,22 @@
     color: var(--dim);
     font-size: 10px;
     margin-top: 0.25rem;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .tl-date-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--muted);
+    font-size: 10px;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .tl-date-btn:hover {
+    color: var(--accent-soft);
   }
   .tl-actions {
     display: flex;
@@ -2411,6 +2947,7 @@
   .dialog .input-dark {
     font-size: 13px;
   }
+
   .full {
     width: 100%;
   }

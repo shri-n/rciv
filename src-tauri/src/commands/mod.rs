@@ -2,7 +2,7 @@ use tauri::State;
 
 use crate::api;
 use crate::db::export::export_json as do_export;
-use crate::db::{lists, library as libq, links, media, progress, stats as statsq, Db};
+use crate::db::{lists, library as libq, links, media, progress, stats as statsq, tags, timeline as timelineq, Db};
 use crate::keys;
 use crate::models::*;
 
@@ -98,8 +98,34 @@ pub async fn reset_media_metadata(db: State<'_, Db>, media_id: String) -> Result
 
 #[tauri::command]
 #[specta::specta]
+pub async fn refresh_media_metadata(db: State<'_, Db>, media_id: String) -> Result<(), String> {
+    let row = with_conn(&db, |c| {
+        media::get_media(c, &media_id)?.ok_or_else(|| "Media not found.".to_string())
+    })?;
+    if row.source == "custom" {
+        return Err("Manually added titles have no imported data to refresh.".into());
+    }
+    let source_id = row
+        .source_id
+        .clone()
+        .ok_or_else(|| "This title has no source id to refetch.".to_string())?;
+    let draft = api::search::get(&row.source, &row.kind, &source_id).await?;
+    with_conn(&db, |c| {
+        media::upsert_draft(c, &draft)?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn detail(db: State<'_, Db>, media_id: String) -> Result<Detail, String> {
     with_conn(&db, |c| libq::detail(c, &media_id))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_entry_tags(db: State<'_, Db>, media_id: String, tags: Vec<String>) -> Result<Vec<String>, String> {
+    with_conn(&db, |c| tags::set_entry_tags(c, &media_id, &tags))
 }
 
 #[tauri::command]
@@ -123,14 +149,29 @@ pub fn add_note(db: State<'_, Db>, session_id: String, note: String, at: Option<
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_status(db: State<'_, Db>, media_id: String, status: String) -> Result<(), String> {
-    with_conn(&db, |c| progress::set_status(c, &media_id, &status))
+pub fn set_status(
+    db: State<'_, Db>,
+    media_id: String,
+    status: String,
+    at: Option<i64>,
+) -> Result<(), String> {
+    with_conn(&db, |c| progress::set_status(c, &media_id, &status, at))
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn start_rewatch(db: State<'_, Db>, media_id: String) -> Result<String, String> {
-    with_conn(&db, |c| progress::start_rewatch(c, &media_id))
+pub fn start_rewatch(
+    db: State<'_, Db>,
+    media_id: String,
+    at: Option<i64>,
+) -> Result<String, String> {
+    with_conn(&db, |c| progress::start_rewatch(c, &media_id, at))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_event_at(db: State<'_, Db>, event_id: String, at: i64) -> Result<(), String> {
+    with_conn(&db, |c| progress::update_event_at(c, &event_id, at))
 }
 
 #[tauri::command]
@@ -167,6 +208,12 @@ pub fn diary(db: State<'_, Db>, include_progress: bool) -> Result<Vec<DiaryItem>
 #[specta::specta]
 pub fn stats(db: State<'_, Db>, period: String, from: Option<i64>, to: Option<i64>) -> Result<StatsView, String> {
     with_conn(&db, |c| statsq::stats(c, &period, from, to))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn timeline(db: State<'_, Db>, period: String, from: Option<i64>, to: Option<i64>) -> Result<TimelineView, String> {
+    with_conn(&db, |c| timelineq::timeline(c, &period, from, to))
 }
 
 // ---------------------------------------------------------------------------
@@ -255,8 +302,15 @@ pub fn create_list(
     name: String,
     description: Option<String>,
     ranked: bool,
+    pinned: bool,
 ) -> Result<ListSummary, String> {
-    with_conn(&db, |c| lists::create_list(c, &name, description.as_deref(), ranked))
+    with_conn(&db, |c| lists::create_list(c, &name, description.as_deref(), ranked, pinned))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_list_pinned(db: State<'_, Db>, list_id: String, pinned: bool) -> Result<(), String> {
+    with_conn(&db, |c| lists::set_list_pinned(c, &list_id, pinned))
 }
 
 #[tauri::command]

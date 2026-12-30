@@ -44,6 +44,84 @@ export function kindPlural(kind: string): string {
   }
 }
 
+const TAG_KIND_ORDER = [
+  "genre",
+  "director",
+  "writer",
+  "creator",
+  "cast",
+  "character",
+  "voice_actor",
+  "studio",
+  "network",
+  "company",
+  "country",
+  "language",
+  "keyword",
+  "franchise",
+  "developer",
+  "publisher",
+  "platform",
+  "store",
+  "series",
+  "author",
+  "artist",
+  "staff",
+  "tag",
+];
+
+const TAG_KIND_LABELS: Record<string, string> = {
+  genre: "Genres",
+  director: "Directors",
+  writer: "Writers",
+  creator: "Creators",
+  cast: "Cast",
+  character: "Characters",
+  voice_actor: "Voice actors",
+  studio: "Studios",
+  network: "Networks",
+  company: "Production companies",
+  country: "Countries",
+  language: "Languages",
+  keyword: "Keywords",
+  franchise: "Franchise",
+  developer: "Developers",
+  publisher: "Publishers",
+  platform: "Platforms",
+  store: "Stores",
+  series: "Series",
+  author: "Authors",
+  artist: "Artists",
+  staff: "Staff",
+  tag: "Tags",
+};
+
+export function tagKindLabel(kind: string): string {
+  return (
+    TAG_KIND_LABELS[kind] ??
+    (kind ? kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "Tags")
+  );
+}
+
+export function tagKindOrder(kind: string): number {
+  const i = TAG_KIND_ORDER.indexOf(kind);
+  return i === -1 ? TAG_KIND_ORDER.length : i;
+}
+
+/** Repeat a finished title, worded for the kind of media. */
+export function rewatchLabel(kind: string | null | undefined): string {
+  switch (kind) {
+    case "game":
+      return "Replay";
+    case "book":
+    case "manga":
+    case "comic":
+      return "Reread";
+    default:
+      return "Rewatch";
+  }
+}
+
 export function statusLabel(status: string | null | undefined): string {
   switch (status) {
     case "planned":
@@ -153,6 +231,30 @@ export function fmtDate(ms: number | null | undefined, opts?: Intl.DateTimeForma
 export function fmtDay(ms: number | null | undefined): string {
   if (ms == null) return "";
   return new Intl.DateTimeFormat("en-US", { day: "numeric" }).format(new Date(ms));
+}
+
+/** Local-time YYYY/MM/DD for the date fields in dialogs. */
+export function toDateInput(ms: number | null | undefined): string {
+  if (ms == null) return "";
+  const d = new Date(ms);
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function todayInput(): string {
+  return toDateInput(Date.now());
+}
+
+/** Parse YYYY/MM/DD (or YYYY-MM-DD) as local noon so day/month buckets never shift. */
+export function fromDateInput(value: string): number | null {
+  const m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(value.trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const day = Number(m[3]);
+  if (mo < 1 || mo > 12 || day < 1 || day > 31) return null;
+  const d = new Date(y, mo - 1, day, 12, 0, 0, 0);
+  if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== day) return null;
+  return d.getTime();
 }
 
 export function fmtMonth(ms: number | null | undefined): string {

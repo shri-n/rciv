@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use chrono::{Datelike, Duration, Local, TimeZone};
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use rusqlite::Connection;
 
 use super::media::{kind_label, MediaData};
 use crate::models::{
-    GenreCount, GoalView, MonthStat, RatingBucket, StatsView, TypeCount,
+    GenreCount, GenreRating, GoalView, LibraryStats, MonthStat, RatingBucket, StatsView, TagGroup,
+    TypeCount,
 };
 
 #[derive(Debug, Clone)]
@@ -17,7 +18,30 @@ struct FinishedSession {
     rating: Option<f64>,
     ended_at: i64,
     genres: Vec<String>,
+    media_id: String,
+    year: Option<i64>,
+    favorite: bool,
+    rewatch: bool,
 }
+
+/// Imported tag kinds shown on the stats page, in display order.
+const TAG_KIND_LABELS: &[(&str, &str)] = &[
+    ("director", "Directors"),
+    ("author", "Authors"),
+    ("studio", "Studios"),
+    ("developer", "Developers"),
+    ("publisher", "Publishers"),
+    ("creator", "Creators"),
+    ("writer", "Writers"),
+    ("artist", "Artists"),
+    ("keyword", "Keywords"),
+    ("tag", "Tags"),
+    ("language", "Languages"),
+    ("country", "Countries"),
+    ("franchise", "Franchises"),
+    ("series", "Series"),
+    ("platform", "Platforms"),
+];
 
 fn local_ms(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> i64 {
     Local
@@ -42,7 +66,10 @@ fn add_months(year: i32, month: u32, delta: i32) -> (i32, u32) {
 fn load_finished(conn: &Connection) -> Result<Vec<FinishedSession>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT m.type, m.unit, m.total, s.position, s.rating, s.ended_at, m.data
+            "SELECT m.type, m.unit, m.total, s.position, s.rating, s.ended_at, m.data,
+                    m.id, m.year, COALESCE(e.favorite, 0),
+                    (SELECT COUNT(*) FROM sessions s2
+                     WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND s2.rowid <= s.rowid)
              FROM sessions s
              JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
              JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
@@ -65,10 +92,169 @@ fn load_finished(conn: &Connection) -> Result<Vec<FinishedSession>, String> {
                 rating: r.get(4)?,
                 ended_at: r.get(5)?,
                 genres: data.genres,
+                media_id: r.get(7)?,
+                year: r.get(8)?,
+                favorite: r.get::<_, i64>(9)? != 0,
+                rewatch: r.get::<_, i64>(10)? > 1,
             })
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+}
+
+fn sorted_counts(map: HashMap<String, i64>, limit: usize) -> Vec<GenreCount> {
+    let mut out: Vec<GenreCount> = map
+        .into_iter()
+        .map(|(name, count)| GenreCount { name, count })
+        .collect();
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(limit);
+    out
+}
+
+fn tag_groups(conn: &Connection, start: i64, end: i64) -> Result<Vec<TagGroup>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT mt.kind, mt.name, COUNT(DISTINCT mt.media_id)
+             FROM sessions s
+             JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
+             JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
+             JOIN media_tags mt ON mt.media_id = m.id AND mt.deleted_at IS NULL
+             WHERE s.deleted_at IS NULL AND s.ended_at IS NOT NULL
+               AND s.ended_at >= ?1 AND s.ended_at < ?2
+             GROUP BY mt.kind, mt.name",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params![start, end], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut by_kind: HashMap<String, HashMap<String, i64>> = HashMap::new();
+    for row in rows {
+        let (kind, name, count) = row.map_err(|e| e.to_string())?;
+        by_kind.entry(kind).or_default().insert(name, count);
+    }
+    let mut out = Vec::new();
+    for (kind, label) in TAG_KIND_LABELS {
+        if let Some(map) = by_kind.remove(*kind) {
+            let items = sorted_counts(map, 5);
+            if !items.is_empty() {
+                out.push(TagGroup {
+                    kind: (*kind).to_string(),
+                    label: (*label).to_string(),
+                    items,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn personal_tags(conn: &Connection, start: i64, end: i64) -> Result<Vec<GenreCount>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.name, COUNT(DISTINCT m.id)
+             FROM sessions s
+             JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
+             JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
+             JOIN entry_tags et ON et.entry_id = e.id AND et.deleted_at IS NULL
+             JOIN tags t ON t.id = et.tag_id AND t.deleted_at IS NULL
+             WHERE s.deleted_at IS NULL AND s.ended_at IS NOT NULL
+               AND s.ended_at >= ?1 AND s.ended_at < ?2
+             GROUP BY t.name",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params![start, end], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut map = HashMap::new();
+    for row in rows {
+        let (name, count) = row.map_err(|e| e.to_string())?;
+        map.insert(name, count);
+    }
+    Ok(sorted_counts(map, 8))
+}
+
+fn streaks(all: &[FinishedSession]) -> (i64, i64) {
+    let dates: BTreeSet<NaiveDate> = all
+        .iter()
+        .filter_map(|s| Local.timestamp_millis_opt(s.ended_at).single())
+        .map(|d| d.date_naive())
+        .collect();
+    let mut longest = 0i64;
+    let mut run = 0i64;
+    let mut prev: Option<NaiveDate> = None;
+    for &d in &dates {
+        run = match prev {
+            Some(p) if d == p + Duration::days(1) => run + 1,
+            _ => 1,
+        };
+        longest = longest.max(run);
+        prev = Some(d);
+    }
+    let today = Local::now().date_naive();
+    let mut cursor = if dates.contains(&today) {
+        Some(today)
+    } else if dates.contains(&(today - Duration::days(1))) {
+        Some(today - Duration::days(1))
+    } else {
+        None
+    };
+    let mut current = 0i64;
+    while let Some(d) = cursor {
+        if !dates.contains(&d) {
+            break;
+        }
+        current += 1;
+        cursor = Some(d - Duration::days(1));
+    }
+    (current, longest)
+}
+
+fn library_stats(conn: &Connection) -> Result<LibraryStats, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT e.status, COUNT(*)
+             FROM entries e
+             JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
+             WHERE e.deleted_at IS NULL
+             GROUP BY e.status",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut out = LibraryStats::default();
+    for row in rows {
+        let (status, count) = row.map_err(|e| e.to_string())?;
+        out.total += count;
+        match status.as_str() {
+            "completed" => out.completed = count,
+            "active" => out.active = count,
+            "planned" => out.planned = count,
+            "paused" => out.paused = count,
+            "dropped" => out.dropped = count,
+            _ => {}
+        }
+    }
+    out.favorites = conn
+        .query_row(
+            "SELECT COUNT(*)
+             FROM entries e
+             JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
+             WHERE e.deleted_at IS NULL AND e.favorite = 1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 fn session_hours(s: &FinishedSession) -> f64 {
@@ -96,31 +282,43 @@ fn plural_kind(kind: &str) -> &'static str {
     }
 }
 
-pub fn stats(
-    conn: &Connection,
-    period: &str,
-    from: Option<i64>,
-    to: Option<i64>,
-) -> Result<StatsView, String> {
+pub(crate) struct ResolvedRange {
+    pub start: i64,
+    pub end: i64,
+    pub label: String,
+    pub bucket: &'static str,
+}
+
+pub(crate) fn resolve_range(period: &str, from: Option<i64>, to: Option<i64>) -> ResolvedRange {
     let now_dt = Local::now();
     let now_ms = now_dt.timestamp_millis();
-    let (start, end, range_label, bucket_kind): (i64, i64, String, &'static str) = match period {
+    match period {
         "week" => {
             let start_day = now_dt.date_naive()
                 - Duration::days(now_dt.weekday().num_days_from_monday() as i64);
             let s = local_ms(start_day.year(), start_day.month(), start_day.day(), 0, 0, 0);
             let e = s + Duration::days(7).num_milliseconds();
-            (s, e, "This week".into(), "day")
+            ResolvedRange { start: s, end: e, label: "This week".into(), bucket: "day" }
         }
         "month" => {
             let s = local_ms(now_dt.year(), now_dt.month(), 1, 0, 0, 0);
             let (ny, nm) = add_months(now_dt.year(), now_dt.month(), 1);
             let e = local_ms(ny, nm, 1, 0, 0, 0);
-            (s, e, now_dt.format("%B %Y").to_string(), "week")
+            ResolvedRange {
+                start: s,
+                end: e,
+                label: now_dt.format("%B %Y").to_string(),
+                bucket: "week",
+            }
         }
         "year" => {
             let y = now_dt.year();
-            (local_ms(y, 1, 1, 0, 0, 0), local_ms(y + 1, 1, 1, 0, 0, 0), y.to_string(), "month")
+            ResolvedRange {
+                start: local_ms(y, 1, 1, 0, 0, 0),
+                end: local_ms(y + 1, 1, 1, 0, 0, 0),
+                label: y.to_string(),
+                bucket: "month",
+            }
         }
         "custom" => {
             let s = from.unwrap_or(0);
@@ -134,13 +332,29 @@ pub fn stats(
             };
             let days = ((e - s) as f64 / 86_400_000.0).ceil();
             let bucket = if days <= 14.0 { "day" } else { "month" };
-            (s, e + 1, label, bucket)
+            ResolvedRange { start: s, end: e + 1, label, bucket }
         }
-        _ => {
-            // all time
-            (i64::MIN, i64::MAX, "All time".into(), "month")
-        }
-    };
+        _ => ResolvedRange {
+            start: i64::MIN,
+            end: i64::MAX,
+            label: "All time".into(),
+            bucket: "month",
+        },
+    }
+}
+
+pub fn stats(
+    conn: &Connection,
+    period: &str,
+    from: Option<i64>,
+    to: Option<i64>,
+) -> Result<StatsView, String> {
+    let now_dt = Local::now();
+    let range = resolve_range(period, from, to);
+    let start = range.start;
+    let end = range.end;
+    let range_label = range.label;
+    let bucket_kind = range.bucket;
 
     let all = load_finished(conn)?;
     let in_range: Vec<&FinishedSession> = all
@@ -210,6 +424,65 @@ pub fn stats(
     top_genres.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
     top_genres.truncate(6);
 
+    // imported metadata tags (directors, authors, themes, languages, …)
+    let tag_groups = tag_groups(conn, start, end)?;
+    let personal_tags = personal_tags(conn, start, end)?;
+
+    // average rating per genre
+    let mut genre_sums: HashMap<String, (f64, i64)> = HashMap::new();
+    for s in &in_range {
+        if let Some(r) = s.rating {
+            for g in &s.genres {
+                let entry = genre_sums.entry(g.clone()).or_insert((0.0, 0));
+                entry.0 += r;
+                entry.1 += 1;
+            }
+        }
+    }
+    let mut genre_ratings: Vec<GenreRating> = genre_sums
+        .into_iter()
+        .map(|(name, (sum, count))| GenreRating {
+            name,
+            count,
+            avg_rating: ((sum / count as f64) * 100.0).round() / 100.0,
+        })
+        .collect();
+    genre_ratings.sort_by(|a, b| {
+        b.avg_rating
+            .partial_cmp(&a.avg_rating)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    genre_ratings.truncate(6);
+
+    // release decades
+    let mut decade_counts: HashMap<i64, i64> = HashMap::new();
+    for s in &in_range {
+        if let Some(y) = s.year {
+            *decade_counts.entry((y / 10) * 10).or_insert(0) += 1;
+        }
+    }
+    let mut decades: Vec<(i64, i64)> = decade_counts.into_iter().collect();
+    decades.sort_by_key(|(decade, _)| *decade);
+    let decades: Vec<GenreCount> = decades
+        .into_iter()
+        .map(|(decade, count)| GenreCount {
+            name: format!("{decade}s"),
+            count,
+        })
+        .collect();
+
+    let rewatches = in_range.iter().filter(|s| s.rewatch).count() as i64;
+    let favorites = in_range
+        .iter()
+        .filter(|s| s.favorite)
+        .map(|s| s.media_id.as_str())
+        .collect::<HashSet<_>>()
+        .len() as i64;
+    let (current_streak, longest_streak) = streaks(&all);
+    let library = library_stats(conn)?;
+
     // bar buckets
     let (by_month, bucket) = build_buckets(conn, period, &all, start, end, bucket_kind, now_dt.year(), now_dt.month())?;
 
@@ -228,6 +501,15 @@ pub fn stats(
         bucket: bucket.to_string(),
         rating_distribution,
         top_genres,
+        tag_groups,
+        personal_tags,
+        genre_ratings,
+        decades,
+        rewatches,
+        favorites,
+        current_streak,
+        longest_streak,
+        library,
         goals,
         range_label,
     })

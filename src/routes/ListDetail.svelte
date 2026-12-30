@@ -5,6 +5,7 @@
   import { toast, toastError } from "$lib/toast.svelte";
   import Icon from "$components/Icon.svelte";
   import MediaCard from "$components/MediaCard.svelte";
+  import SearchableSelect from "$components/SearchableSelect.svelte";
 
   let { params = {} as Record<string, string> } = $props();
   const listId = $derived(decodeURIComponent(params.id ?? ""));
@@ -14,6 +15,7 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
   let selected = $state("");
+  let itemQuery = $state("");
   let busy = $state(false);
   let confirmDelete = $state(false);
   let dragMediaId = $state<string | null>(null);
@@ -21,9 +23,32 @@
   let reorderBusy = $state(false);
 
   const available = $derived(
-    libraryCards.filter((c) => !(detail?.items ?? []).some((i) => i.id === c.id)),
+    libraryCards
+      .filter((c) => !(detail?.items ?? []).some((i) => i.id === c.id))
+      .map((c) => ({
+        value: c.id,
+        label: `${c.title}${c.year ? ` (${c.year})` : ""}`,
+        hint: c.type,
+      })),
   );
   const isRanked = $derived(detail?.list.ranked ?? false);
+  const searchActive = $derived(itemQuery.trim().length > 0);
+  const dragEnabled = $derived(isRanked && !searchActive);
+  const filteredItems = $derived.by(() => {
+    const items = detail?.items ?? [];
+    const q = itemQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (c) =>
+        c.title.toLowerCase().includes(q) ||
+        c.type.toLowerCase().includes(q) ||
+        (c.year != null && String(c.year).includes(q)),
+    );
+  });
+
+  function rankOf(mediaId: string): number {
+    return (detail?.items.findIndex((c) => c.id === mediaId) ?? -1) + 1;
+  }
 
   async function load() {
     try {
@@ -55,7 +80,7 @@
         if (!cancelled) loading = false;
       });
     api
-      .library({ kind: null, status: null, favorite: null, q: null, sort: "title", list: null, tag: null })
+      .library({ kind: null, status: null, favorite: null, q: null, sort: "title", list: null, tag: null, metaTag: null, metaTagKind: null })
       .then((res) => {
         if (!cancelled) libraryCards = res;
       })
@@ -90,14 +115,15 @@
 
   function cellClass(card: Card): string {
     let cls = "cell";
-    if (isRanked) cls += " ranked reorderable";
+    if (isRanked) cls += " ranked";
+    if (dragEnabled) cls += " reorderable";
     if (dragMediaId === card.id) cls += " dragging";
     if (dragOverMediaId === card.id) cls += " drag-over";
     return cls;
   }
 
   function startDrag(e: DragEvent, mediaId: string) {
-    if (!isRanked || reorderBusy) {
+    if (!dragEnabled || reorderBusy) {
       e.preventDefault();
       return;
     }
@@ -192,7 +218,7 @@
         {#if detail.list.description}<p class="desc">{detail.list.description}</p>{/if}
         <div class="muted text-sm mt-1">
           {detail.items.length} item{detail.items.length === 1 ? "" : "s"} · updated {fmtDate(detail.list.updatedAt)}
-          {#if isRanked && detail.items.length > 1}
+          {#if isRanked && detail.items.length > 1 && !searchActive}
             <span> · drag items to change their rank</span>
           {/if}
         </div>
@@ -211,12 +237,12 @@
     </div>
 
     <div class="panel add-row">
-      <select class="input-dark add-select" bind:value={selected} aria-label="Choose a title from your library">
-        <option value="">Add a title from your library…</option>
-        {#each available as c (c.id)}
-          <option value={c.id}>{c.title}{c.year ? ` (${c.year})` : ""}</option>
-        {/each}
-      </select>
+      <SearchableSelect
+        bind:value={selected}
+        options={available}
+        placeholder="Add a title from your library…"
+        ariaLabel="Choose a title from your library"
+      />
       <button type="button" class="btn-amber" disabled={!selected || busy} onclick={addSelected}>
         <Icon name="plus" size={16} /> Add
       </button>
@@ -229,28 +255,52 @@
         <button class="btn-ghost mt-4" onclick={() => push("/library")}>Open library</button>
       </div>
     {:else}
-      <div class="grid">
-        {#each detail.items as card, idx (card.id)}
-          <div
-            role="listitem"
-            class={cellClass(card)}
-            draggable={isRanked}
-            ondragstart={(e: DragEvent) => startDrag(e, card.id)}
-            ondragover={(e: DragEvent) => overCard(e, card.id)}
-            ondragleave={() => leaveCard(card.id)}
-            ondrop={(e: DragEvent) => dropCard(e, card.id)}
-            ondragend={endDrag}
-          >
-            {#if isRanked}
-              <span class="rank" aria-label={`Rank ${idx + 1}`}>{idx + 1}</span>
-            {/if}
-            <MediaCard {card} />
-            <button type="button" class="remove" aria-label={`Remove ${card.title} from list`} onclick={() => removeItem(card.id)}>
-              <Icon name="x" size={14} />
-            </button>
-          </div>
-        {/each}
+      <div class="search-row">
+        <div class="search-box">
+          <Icon name="search" size={15} />
+          <input
+            class="input-dark"
+            type="search"
+            bind:value={itemQuery}
+            placeholder="Search this list…"
+            aria-label="Search this list"
+            autocomplete="off"
+          />
+        </div>
+        {#if searchActive}
+          <span class="muted text-xs">{filteredItems.length} of {detail.items.length} match{filteredItems.length === 1 ? "" : "es"}</span>
+        {/if}
       </div>
+      {#if filteredItems.length === 0}
+        <div class="panel empty mt-4">
+          <p class="font-semibold">No matches</p>
+          <p class="muted text-sm mt-1">No titles in this list match “{itemQuery.trim()}”.</p>
+          <button type="button" class="btn-ghost mt-4" onclick={() => (itemQuery = "")}>Clear search</button>
+        </div>
+      {:else}
+        <div class="grid">
+          {#each filteredItems as card (card.id)}
+            <div
+              role="listitem"
+              class={cellClass(card)}
+              draggable={dragEnabled}
+              ondragstart={(e: DragEvent) => startDrag(e, card.id)}
+              ondragover={(e: DragEvent) => overCard(e, card.id)}
+              ondragleave={() => leaveCard(card.id)}
+              ondrop={(e: DragEvent) => dropCard(e, card.id)}
+              ondragend={endDrag}
+            >
+              {#if isRanked}
+                <span class="rank" aria-label={`Rank ${rankOf(card.id)}`}>{rankOf(card.id)}</span>
+              {/if}
+              <MediaCard {card} />
+              <button type="button" class="remove" aria-label={`Remove ${card.title} from list`} onclick={() => removeItem(card.id)}>
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
     {/if}
   {/if}
 </div>
@@ -318,18 +368,34 @@
     align-items: center;
     flex-wrap: wrap;
   }
-  .add-select {
-    flex: 1;
-    min-width: 180px;
-    font-size: 12.5px;
-    padding-top: 0.55rem;
-    padding-bottom: 0.55rem;
-    background-color: var(--panel-2);
-    border-color: transparent;
-  }
   .add-row .btn-amber {
     padding: 0.55rem 0.95rem;
     font-size: 12px;
+  }
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 1.1rem;
+  }
+  .search-box {
+    position: relative;
+    flex: 1;
+    max-width: 420px;
+  }
+  .search-box :global(svg) {
+    position: absolute;
+    left: 0.75rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search-box .input-dark {
+    padding: 0.55rem 0.8rem 0.55rem 2.2rem;
+    font-size: 12.5px;
+    background-color: var(--panel-2);
+    border-color: transparent;
   }
   .grid {
     display: grid;

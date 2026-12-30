@@ -1,7 +1,8 @@
 <script lang="ts">
   import { push } from "svelte-spa-router";
   import { api, errorMessage, type DiaryItem } from "$lib/api";
-  import { eventDetail, eventTitle, fmtDay, fmtWeekday, kindLabel, monthKey, monthLabel } from "$lib/format";
+  import { eventDetail, eventTitle, fmtDay, fmtWeekday, kindLabel, monthKey, monthLabel, rewatchLabel } from "$lib/format";
+  import { toastError } from "$lib/toast.svelte";
   import Stars from "$components/Stars.svelte";
   import Poster from "$components/Poster.svelte";
   import Icon from "$components/Icon.svelte";
@@ -56,9 +57,21 @@
   function toggleReveal(id: string) {
     revealed = { ...revealed, [id]: !revealed[id] };
   }
+
+  async function updateRating(it: DiaryItem, value: number | null) {
+    const previous = items.filter((x) => x.sessionId === it.sessionId).map((x) => [x.id, x.rating] as const);
+    items = items.map((x) => (x.sessionId === it.sessionId ? { ...x, rating: value } : x));
+    try {
+      await api.saveReview(it.sessionId, value, it.review, it.spoiler);
+    } catch (e) {
+      const restore = new Map(previous);
+      items = items.map((x) => (restore.has(x.id) ? { ...x, rating: restore.get(x.id) ?? null } : x));
+      toastError(e);
+    }
+  }
 </script>
 
-<div class="fade-up">
+<div class="fade-up diary-page">
   <div class="diary-head">
     <h1 class="page-title">Diary</h1>
     <button type="button" class={includeProgress ? "chip active" : "chip"} onclick={() => (includeProgress = !includeProgress)}>
@@ -99,14 +112,14 @@
                     <button type="button" class="d-title" onclick={() => open(it)}>{it.title}</button>
                     {#if it.year}<span class="d-year">{it.year}</span>{/if}
                     {#if it.rewatch && it.eventType === "finished"}
-                      <span class="rewatch">↻ Rewatch</span>
+                      <span class="rewatch">↻ {rewatchLabel(it.type)}</span>
                     {/if}
                   </div>
 
                   {#if it.eventType === "finished"}
-                    {#if it.rating != null}
-                      <div class="mt-1"><Stars value={it.rating} size="0.95rem" /></div>
-                    {/if}
+                    <div class="mt-1">
+                      <Stars value={it.rating} editable size="0.95rem" onchange={(v) => updateRating(it, v)} />
+                    </div>
                     {#if it.review}
                       <button type="button" class={it.spoiler && !revealed[it.id] ? "d-review d-review-btn blurred" : "d-review d-review-btn"} onclick={() => it.spoiler && toggleReveal(it.id)}>
                         {it.review}
@@ -138,6 +151,11 @@
 </div>
 
 <style>
+  .diary-page {
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
+  }
   .diary-head {
     display: flex;
     align-items: center;

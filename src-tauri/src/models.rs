@@ -42,7 +42,11 @@ pub struct LibraryFilter {
     /// title | added | rating | year | progress | finished
     pub sort: Option<String>,
     pub list: Option<String>,
+    /// personal tag filter
     pub tag: Option<String>,
+    /// imported metadata tag filter (kept separate from personal tags)
+    pub meta_tag: Option<String>,
+    pub meta_tag_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -117,8 +121,17 @@ pub struct MediaInfo {
     pub source_id: Option<String>,
     pub external_rating: Option<f64>,
     pub extra: Vec<Fact>,
+    /// Imported metadata tags (genres, people, studios, ...), separate from personal tags.
+    pub tags: Vec<MediaTag>,
     /// true when the user has edited the metadata locally
     pub edited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaTag {
+    pub kind: String,
+    pub name: String,
 }
 
 /// Local edits to a media row, coming from the detail view's edit dialog.
@@ -257,6 +270,7 @@ pub struct Detail {
     pub events: Vec<EventInfo>,
     pub children: Vec<ChildItem>,
     pub reviews: Vec<ReviewInfo>,
+    pub personal_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -329,6 +343,34 @@ pub struct GenreCount {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct TagGroup {
+    pub kind: String,
+    pub label: String,
+    pub items: Vec<GenreCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreRating {
+    pub name: String,
+    pub count: i64,
+    pub avg_rating: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStats {
+    pub total: i64,
+    pub completed: i64,
+    pub active: i64,
+    pub planned: i64,
+    pub paused: i64,
+    pub dropped: i64,
+    pub favorites: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct StatsView {
     pub period: String,
     pub finished: i64,
@@ -342,8 +384,77 @@ pub struct StatsView {
     pub bucket: String,
     pub rating_distribution: Vec<RatingBucket>,
     pub top_genres: Vec<GenreCount>,
+    /// Imported metadata tags grouped by kind (directors, authors, themes, languages, …)
+    pub tag_groups: Vec<TagGroup>,
+    /// Personal tags attached to finished entries in range
+    pub personal_tags: Vec<GenreCount>,
+    /// Average rating per genre (only rated finished items)
+    pub genre_ratings: Vec<GenreRating>,
+    /// Finished items by release decade, oldest first
+    pub decades: Vec<GenreCount>,
+    /// Rewatches finished in range
+    pub rewatches: i64,
+    /// Favorited items finished in range
+    pub favorites: i64,
+    /// Consecutive days with a finish, ending today/yesterday
+    pub current_streak: i64,
+    /// Longest run of consecutive days with a finish, all time
+    pub longest_streak: i64,
+    /// Library-wide status snapshot
+    pub library: LibraryStats,
     pub goals: Vec<GoalView>,
     pub range_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelinePoint {
+    pub at: i64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: Option<i64>,
+    pub season: Option<i64>,
+    pub unit: Option<String>,
+    pub note: Option<String>,
+    /// Estimated progress 0–100 after this event, when the title total is known.
+    pub percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineSession {
+    pub id: String,
+    pub number: i64,
+    pub rewatch: bool,
+    pub status: String,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub rating: Option<f64>,
+    pub points: Vec<TimelinePoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineRow {
+    pub media_id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub cover: Option<String>,
+    pub year: Option<i64>,
+    pub total: Option<i64>,
+    pub unit: Option<String>,
+    pub sessions: Vec<TimelineSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineView {
+    pub period: String,
+    pub range_start: i64,
+    pub range_end: i64,
+    pub range_label: String,
+    pub rows: Vec<TimelineRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -353,6 +464,7 @@ pub struct ListSummary {
     pub name: String,
     pub description: Option<String>,
     pub ranked: bool,
+    pub pinned: bool,
     pub smart_filter: Option<String>,
     pub count: i64,
     pub updated_at: i64,

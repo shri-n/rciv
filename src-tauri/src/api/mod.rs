@@ -25,6 +25,10 @@ pub struct SearchDraft {
     pub genres: Vec<String>,
     pub external_rating: Option<f64>,
     pub facts: Vec<(String, String)>,
+    /// Imported metadata tags as `(kind, name)`, e.g. `("director", "Denis Villeneuve")`.
+    pub tags: Vec<(String, String)>,
+    /// True for full detail lookups; search results must not replace rich tags.
+    pub detailed: bool,
     pub seasons: Vec<SeasonDraft>,
 }
 
@@ -59,6 +63,22 @@ pub fn http() -> &'static reqwest::Client {
             .build()
             .expect("failed to build http client")
     })
+}
+
+/// Append a normalized metadata tag, skipping blanks and case-insensitive duplicates
+/// within the same kind.
+pub fn add_tag(tags: &mut Vec<(String, String)>, kind: &str, name: &str) {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 160 {
+        return;
+    }
+    if tags
+        .iter()
+        .any(|(k, n)| k == kind && n.eq_ignore_ascii_case(name))
+    {
+        return;
+    }
+    tags.push((kind.to_string(), name.to_string()));
 }
 
 pub fn year_from_date(date: &str) -> Option<i64> {

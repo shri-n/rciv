@@ -11,6 +11,7 @@ export const commands = {
 	addCustom: (draft: CustomMediaDraft) => typedError<string, string>(__TAURI_INVOKE("add_custom", { draft })),
 	editMedia: (mediaId: string, edit: MediaEdit) => typedError<null, string>(__TAURI_INVOKE("edit_media", { mediaId, edit })),
 	resetMediaMetadata: (mediaId: string) => typedError<null, string>(__TAURI_INVOKE("reset_media_metadata", { mediaId })),
+	refreshMediaMetadata: (mediaId: string) => typedError<null, string>(__TAURI_INVOKE("refresh_media_metadata", { mediaId })),
 	linkChild: (parentId: string, childId: string, kind: string, position: number | null, chronoPosition: number | null) => typedError<null, string>(__TAURI_INVOKE("link_child", { parentId, childId, kind, position, chronoPosition })),
 	unlinkChild: (parentId: string, childId: string, kind: string) => typedError<null, string>(__TAURI_INVOKE("unlink_child", { parentId, childId, kind })),
 	reorderCollection: (parentId: string, childIds: string[]) => typedError<null, string>(__TAURI_INVOKE("reorder_collection", { parentId, childIds })),
@@ -19,17 +20,21 @@ export const commands = {
 	createCollectionChild: (parentId: string, draft: CustomMediaDraft) => typedError<string, string>(__TAURI_INVOKE("create_collection_child", { parentId, draft })),
 	listCollections: (mediaId: string | null) => typedError<CollectionLink[], string>(__TAURI_INVOKE("list_collections", { mediaId })),
 	detail: (mediaId: string) => typedError<Detail, string>(__TAURI_INVOKE("detail", { mediaId })),
+	setEntryTags: (mediaId: string, tags: string[]) => typedError<string[], string>(__TAURI_INVOKE("set_entry_tags", { mediaId, tags })),
 	logProgress: (sessionId: string, value: number, season: number | null, note: string | null, at: number | null) => typedError<null, string>(__TAURI_INVOKE("log_progress", { sessionId, value, season, note, at })),
 	addNote: (sessionId: string, note: string, at: number | null) => typedError<null, string>(__TAURI_INVOKE("add_note", { sessionId, note, at })),
-	setStatus: (mediaId: string, status: string) => typedError<null, string>(__TAURI_INVOKE("set_status", { mediaId, status })),
-	startRewatch: (mediaId: string) => typedError<string, string>(__TAURI_INVOKE("start_rewatch", { mediaId })),
+	setStatus: (mediaId: string, status: string, at: number | null) => typedError<null, string>(__TAURI_INVOKE("set_status", { mediaId, status, at })),
+	startRewatch: (mediaId: string, at: number | null) => typedError<string, string>(__TAURI_INVOKE("start_rewatch", { mediaId, at })),
+	updateEventAt: (eventId: string, at: number) => typedError<null, string>(__TAURI_INVOKE("update_event_at", { eventId, at })),
 	saveReview: (sessionId: string, rating: number | null, review: string | null, spoiler: boolean) => typedError<null, string>(__TAURI_INVOKE("save_review", { sessionId, rating, review, spoiler })),
 	setFavorite: (mediaId: string, favorite: boolean) => typedError<null, string>(__TAURI_INVOKE("set_favorite", { mediaId, favorite })),
 	deleteEntry: (mediaId: string) => typedError<null, string>(__TAURI_INVOKE("delete_entry", { mediaId })),
 	diary: (includeProgress: boolean) => typedError<DiaryItem[], string>(__TAURI_INVOKE("diary", { includeProgress })),
 	stats: (period: string, from: number | null, to: number | null) => typedError<StatsView, string>(__TAURI_INVOKE("stats", { period, from, to })),
+	timeline: (period: string, from: number | null, to: number | null) => typedError<TimelineView, string>(__TAURI_INVOKE("timeline", { period, from, to })),
 	lists: () => typedError<ListSummary[], string>(__TAURI_INVOKE("lists")),
-	createList: (name: string, description: string | null, ranked: boolean) => typedError<ListSummary, string>(__TAURI_INVOKE("create_list", { name, description, ranked })),
+	createList: (name: string, description: string | null, ranked: boolean, pinned: boolean) => typedError<ListSummary, string>(__TAURI_INVOKE("create_list", { name, description, ranked, pinned })),
+	setListPinned: (listId: string, pinned: boolean) => typedError<null, string>(__TAURI_INVOKE("set_list_pinned", { listId, pinned })),
 	deleteList: (listId: string) => typedError<null, string>(__TAURI_INVOKE("delete_list", { listId })),
 	listDetail: (listId: string) => typedError<ListDetail, string>(__TAURI_INVOKE("list_detail", { listId })),
 	addToList: (listId: string, mediaId: string) => typedError<null, string>(__TAURI_INVOKE("add_to_list", { listId, mediaId })),
@@ -134,6 +139,7 @@ export type Detail = {
 	events: EventInfo[],
 	children: ChildItem[],
 	reviews: ReviewInfo[],
+	personalTags: string[],
 };
 
 export type DiaryItem = {
@@ -188,6 +194,12 @@ export type GenreCount = {
 	count: number,
 };
 
+export type GenreRating = {
+	name: string,
+	count: number,
+	avgRating: number,
+};
+
 export type GoalView = {
 	id: string,
 	type: string,
@@ -220,7 +232,21 @@ export type LibraryFilter = {
 	// title | added | rating | year | progress | finished
 	sort: string | null,
 	list: string | null,
+	// personal tag filter
 	tag: string | null,
+	// imported metadata tag filter (kept separate from personal tags)
+	metaTag: string | null,
+	metaTagKind: string | null,
+};
+
+export type LibraryStats = {
+	total: number,
+	completed: number,
+	active: number,
+	planned: number,
+	paused: number,
+	dropped: number,
+	favorites: number,
 };
 
 export type ListDetail = {
@@ -233,6 +259,7 @@ export type ListSummary = {
 	name: string,
 	description: string | null,
 	ranked: boolean,
+	pinned: boolean,
 	smartFilter: string | null,
 	count: number,
 	updatedAt: number,
@@ -263,8 +290,15 @@ export type MediaInfo = {
 	sourceId: string | null,
 	externalRating: number | null,
 	extra: Fact[],
+	// Imported metadata tags (genres, people, studios, ...), separate from personal tags.
+	tags: MediaTag[],
 	// true when the user has edited the metadata locally
 	edited: boolean,
+};
+
+export type MediaTag = {
+	kind: string,
+	name: string,
 };
 
 export type MonthStat = {
@@ -368,8 +402,73 @@ export type StatsView = {
 	bucket: string,
 	ratingDistribution: RatingBucket[],
 	topGenres: GenreCount[],
+	// Imported metadata tags grouped by kind (directors, authors, themes, languages, …)
+	tagGroups: TagGroup[],
+	// Personal tags attached to finished entries in range
+	personalTags: GenreCount[],
+	// Average rating per genre (only rated finished items)
+	genreRatings: GenreRating[],
+	// Finished items by release decade, oldest first
+	decades: GenreCount[],
+	// Rewatches finished in range
+	rewatches: number,
+	// Favorited items finished in range
+	favorites: number,
+	// Consecutive days with a finish, ending today/yesterday
+	currentStreak: number,
+	// Longest run of consecutive days with a finish, all time
+	longestStreak: number,
+	// Library-wide status snapshot
+	library: LibraryStats,
 	goals: GoalView[],
 	rangeLabel: string,
+};
+
+export type TagGroup = {
+	kind: string,
+	label: string,
+	items: GenreCount[],
+};
+
+export type TimelinePoint = {
+	at: number,
+	type: string,
+	value: number | null,
+	season: number | null,
+	unit: string | null,
+	note: string | null,
+	// Estimated progress 0–100 after this event, when the title total is known.
+	percent: number | null,
+};
+
+export type TimelineRow = {
+	mediaId: string,
+	title: string,
+	type: string,
+	cover: string | null,
+	year: number | null,
+	total: number | null,
+	unit: string | null,
+	sessions: TimelineSession[],
+};
+
+export type TimelineSession = {
+	id: string,
+	number: number,
+	rewatch: boolean,
+	status: string,
+	startedAt: number | null,
+	endedAt: number | null,
+	rating: number | null,
+	points: TimelinePoint[],
+};
+
+export type TimelineView = {
+	period: string,
+	rangeStart: number,
+	rangeEnd: number,
+	rangeLabel: string,
+	rows: TimelineRow[],
 };
 
 export type TypeCount = {

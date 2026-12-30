@@ -5,6 +5,8 @@ pub mod lists;
 pub mod media;
 pub mod progress;
 pub mod stats;
+pub mod tags;
+pub mod timeline;
 
 use rusqlite::Connection;
 use rusqlite_migration::{Migrations, M};
@@ -15,6 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static MIGRATIONS: &[M] = &[
     M::up(include_str!("../../migrations/001_init.sql")),
     M::up(include_str!("../../migrations/002_media_edits.sql")),
+    M::up(include_str!("../../migrations/003_list_pinned.sql")),
+    M::up(include_str!("../../migrations/004_media_tags.sql")),
 ];
 
 /// App-wide database handle, managed as Tauri state. One connection behind a Mutex.
@@ -51,6 +55,7 @@ fn configure(conn: &mut Connection, file_backed: bool) -> rusqlite::Result<()> {
         .to_latest(conn)
         .expect("database migrations failed");
     ensure_meta(conn)?;
+    media::backfill_genre_tags(conn)?;
     Ok(())
 }
 

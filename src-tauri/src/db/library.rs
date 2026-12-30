@@ -2,14 +2,15 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::media::{child_seasons, get_media, SeasonRow};
+use super::media::{child_seasons, get_media, load_media_tags, SeasonRow};
+use super::tags::entry_tags;
 use super::progress::{
     build_progress_info, compute_progress, derive_collection_rollups, latest_session, session_info,
     all_sessions, SessionRow,
 };
 use crate::models::{
     Card, ChildItem, ContinueItem, Detail, DiaryItem, EntryInfo, EventInfo, HomeView, LibraryFilter,
-    MediaInfo, RecentFinish, ReviewInfo,
+    MediaInfo, MediaTag, RecentFinish, ReviewInfo,
 };
 
 struct CardSource {
@@ -235,6 +236,21 @@ pub fn library(conn: &Connection, f: &LibraryFilter) -> Result<Vec<Card>, String
             }
         }
         cards.retain(|c| map.contains_key(&c.id));
+    }
+    if let Some(tag) = f.meta_tag.as_deref().filter(|s| !s.trim().is_empty()) {
+        let kind = f.meta_tag_kind.as_deref().filter(|s| !s.trim().is_empty());
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT media_id FROM media_tags
+                 WHERE name = ?1 AND deleted_at IS NULL AND (?2 IS NULL OR kind = ?2)",
+            )
+            .map_err(|e| e.to_string())?;
+        let ids: HashSet<String> = stmt
+            .query_map(params![tag.trim(), kind], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        cards.retain(|c| ids.contains(&c.id));
     }
     if let Some(kind) = f.kind.as_deref().filter(|s| !s.is_empty() && *s != "all") {
         cards.retain(|c| c.kind == kind);
@@ -509,7 +525,10 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
                      JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
                      WHERE ev.deleted_at IS NULL
                        AND (e.id = ?2 OR e.media_id IN (SELECT id FROM descendants))
-                     ORDER BY ev.at ASC, ev.rowid ASC",
+                     ORDER BY date(ev.at / 1000, 'unixepoch', 'localtime') ASC,
+                              s.rowid ASC,
+                              CASE WHEN ev.type = 'started' THEN 0 ELSE 1 END ASC,
+                              ev.at ASC, ev.rowid ASC",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -536,7 +555,10 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
                     "SELECT ev.id, ev.session_id, ev.type, ev.value, ev.season, COALESCE(ev.unit, ?2), ev.note, ev.at
                      FROM events ev JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
                      WHERE s.entry_id = ?1 AND ev.deleted_at IS NULL
-                     ORDER BY ev.at ASC, ev.rowid ASC",
+                     ORDER BY date(ev.at / 1000, 'unixepoch', 'localtime') ASC,
+                              s.rowid ASC,
+                              CASE WHEN ev.type = 'started' THEN 0 ELSE 1 END ASC,
+                              ev.at ASC, ev.rowid ASC",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -649,6 +671,28 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
         })
         .collect();
 
+    let mut tags = load_media_tags(conn, &media.id)?;
+    for g in &data.genres {
+        let g = g.trim();
+        if g.is_empty() {
+            continue;
+        }
+        if !tags
+            .iter()
+            .any(|t| t.kind == "genre" && t.name.eq_ignore_ascii_case(g))
+        {
+            tags.push(MediaTag {
+                kind: "genre".into(),
+                name: g.to_string(),
+            });
+        }
+    }
+
+    let personal_tags = match &entry_id {
+        Some(eid) => entry_tags(conn, eid)?,
+        None => Vec::new(),
+    };
+
     Ok(Detail {
         media: MediaInfo {
             id: media.id,
@@ -664,6 +708,7 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
             source_id: media.source_id,
             external_rating: data.external_rating,
             extra: data.facts,
+            tags,
             edited: media.edited,
         },
         entry,
@@ -673,6 +718,7 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
         events,
         children,
         reviews,
+        personal_tags,
     })
 }
 

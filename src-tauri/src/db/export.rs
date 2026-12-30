@@ -69,6 +69,7 @@ pub fn export_json(conn: &Connection) -> Result<String, String> {
     root.insert("listItems".into(), Value::Array(table_dump(conn, "list_items", None)?));
     root.insert("tags".into(), Value::Array(table_dump(conn, "tags", None)?));
     root.insert("entryTags".into(), Value::Array(table_dump(conn, "entry_tags", None)?));
+    root.insert("mediaTags".into(), Value::Array(table_dump(conn, "media_tags", None)?));
     root.insert("goals".into(), Value::Array(table_dump(conn, "goals", None)?));
     serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())
 }

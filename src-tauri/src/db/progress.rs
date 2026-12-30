@@ -376,6 +376,7 @@ pub fn derive_collection_rollups(conn: &Connection) -> Result<HashMap<String, Co
 
 struct EntryCtx {
     entry_id: String,
+    kind: String,
     unit: Option<String>,
     total: Option<i64>,
     seasons: Vec<SeasonRow>,
@@ -402,6 +403,7 @@ fn entry_ctx_by_entry(conn: &Connection, entry_id: &str) -> Result<EntryCtx, Str
     let seasons = child_seasons(conn, &media_id)?;
     Ok(EntryCtx {
         entry_id: entry_id.to_string(),
+        kind: media.kind,
         unit: media.unit,
         total: media.total,
         seasons,
@@ -431,12 +433,41 @@ fn insert_event(
     note: Option<&str>,
     at: i64,
 ) -> Result<(), String> {
+    // `at` is the business date (can be backdated); updated_at is always wall-clock
+    // time so sync last-write-wins keeps working.
     conn.execute(
         "INSERT INTO events (id, session_id, media_id, type, value, season, unit, note, at, updated_at)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-        params![new_id(), session_id, kind, value, season, unit, note, at],
+         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![new_id(), session_id, kind, value, season, unit, note, at, now_ms()],
     )
     .map_err(|e| format!("Could not write event: {e}"))?;
+    Ok(())
+}
+
+/// When something is backdated to before the session start, move the start date
+/// (and its `started` event) along with it so the timeline stays in order.
+fn backdate_start_if_needed(
+    conn: &Connection,
+    session_id: &str,
+    started_at: Option<i64>,
+    at: i64,
+    now: i64,
+) -> Result<(), String> {
+    if let Some(st) = started_at {
+        if at < st {
+            conn.execute(
+                "UPDATE sessions SET started_at = ?1, updated_at = ?2 WHERE id = ?3",
+                params![at, now, session_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE events SET at = ?1, updated_at = ?2
+                 WHERE session_id = ?3 AND type = 'started' AND at = ?4 AND deleted_at IS NULL",
+                params![at, now, session_id, st],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
     Ok(())
 }
 
@@ -445,8 +476,8 @@ fn new_session(conn: &Connection, ctx: &EntryCtx, at: i64, with_started_event: b
     let first_season = ctx.seasons.first().map(|s| s.season);
     conn.execute(
         "INSERT INTO sessions (id, entry_id, status, started_at, ended_at, position, position_season, updated_at)
-         VALUES (?1, ?2, 'active', ?3, NULL, 0, ?4, ?3)",
-        params![id, ctx.entry_id, at, first_season],
+         VALUES (?1, ?2, 'active', ?3, NULL, 0, ?4, ?5)",
+        params![id, ctx.entry_id, at, first_season, now_ms()],
     )
     .map_err(|e| format!("Could not start session: {e}"))?;
     if with_started_event {
@@ -470,9 +501,13 @@ pub fn log_progress(
     if session.status == "completed" {
         return Err("This run is already finished. Start a rewatch to log more.".into());
     }
-    let at = at.unwrap_or_else(now_ms);
+    let now = now_ms();
+    let at = at.unwrap_or(now);
     let note_clean = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
 
+    // Games only finish when manually marked completed: store/metadata totals
+    // (e.g. RAWG "time to beat") are estimates that vary per player.
+    let is_game = ctx.kind == "game";
     let (new_pos, new_season, finished) = if !ctx.seasons.is_empty() {
         let target_season = season
             .or(session.position_season)
@@ -489,11 +524,13 @@ pub fn log_progress(
                 if let Some(next) = ctx.seasons.get(idx + 1) {
                     (0, Some(next.season), false)
                 } else {
-                    (t, Some(cur.season), true)
+                    (t, Some(cur.season), !is_game)
                 }
             }
             _ => (wanted, Some(cur.season), false),
         }
+    } else if is_game {
+        (value.max(0), session.position_season, false)
     } else {
         let wanted = value.max(0);
         match ctx.total {
@@ -524,20 +561,24 @@ pub fn log_progress(
     }
     conn.execute(
         "UPDATE sessions SET position = ?1, position_season = ?2, status = ?3, ended_at = ?4,
-           started_at = COALESCE(started_at, ?5), updated_at = ?5 WHERE id = ?6",
+           started_at = COALESCE(started_at, ?5), updated_at = ?6 WHERE id = ?7",
         params![
             new_pos,
             new_season,
             if finished { "completed" } else { "active" },
             if finished { Some(at) } else { None },
             at,
+            now,
             session.id
         ],
     )
     .map_err(|e| format!("Could not update session: {e}"))?;
+    // Keep the start event before progress even when logging earlier on the same day
+    // (the start dialog uses local noon while quick logs use the current time).
+    backdate_start_if_needed(conn, &session.id, session.started_at, at, now)?;
     conn.execute(
         "UPDATE entries SET status = ?1, updated_at = ?2 WHERE id = ?3",
-        params![if finished { "completed" } else { "active" }, at, ctx.entry_id],
+        params![if finished { "completed" } else { "active" }, now, ctx.entry_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -549,7 +590,8 @@ pub fn add_note(conn: &Connection, session_id: &str, note: &str, at: Option<i64>
         return Err("The note is empty.".into());
     }
     let session = session_by_id(conn, session_id)?.ok_or_else(|| "Session not found.".to_string())?;
-    let at = at.unwrap_or_else(now_ms);
+    let now = now_ms();
+    let at = at.unwrap_or(now);
     let unit: Option<String> = conn
         .query_row(
             "SELECT m.unit FROM entries e JOIN media m ON m.id = e.media_id WHERE e.id = ?1",
@@ -560,26 +602,28 @@ pub fn add_note(conn: &Connection, session_id: &str, note: &str, at: Option<i64>
         .map_err(|e| e.to_string())?
         .flatten();
     insert_event(conn, session_id, "note", None, session.position_season, unit.as_deref(), Some(text), at)?;
+    backdate_start_if_needed(conn, session_id, session.started_at, at, now)?;
     conn.execute(
-        "UPDATE sessions SET started_at = COALESCE(started_at, ?1), updated_at = ?1 WHERE id = ?2",
-        params![at, session_id],
+        "UPDATE sessions SET started_at = COALESCE(started_at, ?1), updated_at = ?2 WHERE id = ?3",
+        params![at, now, session_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(), String> {
+pub fn set_status(conn: &Connection, media_id: &str, status: &str, at: Option<i64>) -> Result<(), String> {
     if !["planned", "active", "paused", "dropped", "completed"].contains(&status) {
         return Err(format!("Unknown status: {status}"));
     }
     let ctx = media_ctx_by_media(conn, media_id)?;
-    let at = now_ms();
+    let now = now_ms();
+    let at = at.unwrap_or(now);
     let latest = latest_session(conn, &ctx.entry_id)?;
     match status {
         "planned" => {
             conn.execute(
                 "UPDATE entries SET status = 'planned', status_override = 1, updated_at = ?1 WHERE id = ?2",
-                params![at, ctx.entry_id],
+                params![now, ctx.entry_id],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -592,9 +636,10 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
                 Some(s) => {
                     conn.execute(
                         "UPDATE sessions SET status = 'active', ended_at = NULL, updated_at = ?1 WHERE id = ?2",
-                        params![at, s.id],
+                        params![now, s.id],
                     )
                     .map_err(|e| e.to_string())?;
+                    backdate_start_if_needed(conn, &s.id, s.started_at, at, now)?;
                     insert_event(
                         conn,
                         &s.id,
@@ -612,7 +657,7 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
             }
             conn.execute(
                 "UPDATE entries SET status = 'active', status_override = 1, updated_at = ?1 WHERE id = ?2",
-                params![at, ctx.entry_id],
+                params![now, ctx.entry_id],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -622,15 +667,16 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
                 Some(_) => new_session(conn, &ctx, at, true)?,
                 None => new_session(conn, &ctx, at, true)?,
             };
+            backdate_start_if_needed(conn, &s.id, s.started_at, at, now)?;
             conn.execute(
                 "UPDATE sessions SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                params![status, at, s.id],
+                params![status, now, s.id],
             )
             .map_err(|e| e.to_string())?;
             insert_event(conn, &s.id, status, Some(s.position), s.position_season, ctx.unit.as_deref(), None, at)?;
             conn.execute(
                 "UPDATE entries SET status = ?1, status_override = 1, updated_at = ?2 WHERE id = ?3",
-                params![status, at, ctx.entry_id],
+                params![status, now, ctx.entry_id],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -640,6 +686,7 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
                     // already finished
                 }
                 Some(s) => {
+                    backdate_start_if_needed(conn, &s.id, s.started_at, at, now)?;
                     insert_event(
                         conn,
                         &s.id,
@@ -651,8 +698,8 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
                         at,
                     )?;
                     conn.execute(
-                        "UPDATE sessions SET status = 'completed', ended_at = ?1, started_at = COALESCE(started_at, ?1), updated_at = ?1 WHERE id = ?2",
-                        params![at, s.id],
+                        "UPDATE sessions SET status = 'completed', ended_at = ?1, started_at = COALESCE(started_at, ?1), updated_at = ?2 WHERE id = ?3",
+                        params![at, now, s.id],
                     )
                     .map_err(|e| e.to_string())?;
                 }
@@ -666,8 +713,8 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
                         (ctx.seasons.first().map(|s| s.season).unwrap_or(0), total)
                     };
                     conn.execute(
-                        "UPDATE sessions SET status = 'completed', position = ?1, position_season = ?2, ended_at = ?3, updated_at = ?3 WHERE id = ?4",
-                        params![pos.1, Some(pos.0).filter(|_| !ctx.seasons.is_empty()), at, s.id],
+                        "UPDATE sessions SET status = 'completed', position = ?1, position_season = ?2, ended_at = ?3, updated_at = ?4 WHERE id = ?5",
+                        params![pos.1, Some(pos.0).filter(|_| !ctx.seasons.is_empty()), at, now, s.id],
                     )
                     .map_err(|e| e.to_string())?;
                     insert_event(conn, &s.id, "finished", Some(pos.1), Some(pos.0).filter(|_| !ctx.seasons.is_empty()), ctx.unit.as_deref(), None, at)?;
@@ -675,7 +722,7 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
             }
             conn.execute(
                 "UPDATE entries SET status = 'completed', status_override = 1, updated_at = ?1 WHERE id = ?2",
-                params![at, ctx.entry_id],
+                params![now, ctx.entry_id],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -685,9 +732,10 @@ pub fn set_status(conn: &Connection, media_id: &str, status: &str) -> Result<(),
 }
 
 /// Start a fresh run-through (rewatch) for a title.
-pub fn start_rewatch(conn: &Connection, media_id: &str) -> Result<String, String> {
+pub fn start_rewatch(conn: &Connection, media_id: &str, at: Option<i64>) -> Result<String, String> {
     let ctx = media_ctx_by_media(conn, media_id)?;
-    let at = now_ms();
+    let now = now_ms();
+    let at = at.unwrap_or(now);
     if let Some(s) = latest_session(conn, &ctx.entry_id)? {
         if s.status != "completed" && s.status != "dropped" {
             return Err("You already have a run in progress.".into());
@@ -696,10 +744,55 @@ pub fn start_rewatch(conn: &Connection, media_id: &str) -> Result<String, String
     let s = new_session(conn, &ctx, at, true)?;
     conn.execute(
         "UPDATE entries SET status = 'active', updated_at = ?1 WHERE id = ?2",
-        params![at, ctx.entry_id],
+        params![now, ctx.entry_id],
     )
     .map_err(|e| e.to_string())?;
     Ok(s.id)
+}
+
+/// Change the business date of one event. If it is the session's start/finish
+/// event, keep the session's `started_at` / `ended_at` in sync.
+pub fn update_event_at(conn: &Connection, event_id: &str, at: i64) -> Result<(), String> {
+    if at <= 0 {
+        return Err("Enter a valid date.".into());
+    }
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT session_id, type FROM events WHERE id = ?1 AND deleted_at IS NULL",
+            [event_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (session_id, kind) = row.ok_or_else(|| "Event not found.".to_string())?;
+    let now = now_ms();
+    conn.execute(
+        "UPDATE events SET at = ?1, updated_at = ?2 WHERE id = ?3",
+        params![at, now, event_id],
+    )
+    .map_err(|e| e.to_string())?;
+    let session = session_by_id(conn, &session_id)?;
+    if let Some(s) = session {
+        match kind.as_str() {
+            "started" => {
+                conn.execute(
+                    "UPDATE sessions SET started_at = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![at, now, s.id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            "finished" => {
+                backdate_start_if_needed(conn, &s.id, s.started_at, at, now)?;
+                conn.execute(
+                    "UPDATE sessions SET ended_at = ?1, started_at = COALESCE(started_at, ?1), updated_at = ?2 WHERE id = ?3",
+                    params![at, now, s.id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 pub fn save_review(

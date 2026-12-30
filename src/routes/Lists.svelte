@@ -12,8 +12,19 @@
   let name = $state("");
   let description = $state("");
   let ranked = $state(false);
+  let pinned = $state(false);
+  let query = $state("");
   let busy = $state(false);
+  let pinBusy = $state<string | null>(null);
   let confirmDelete = $state<string | null>(null);
+
+  const filtered = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return lists;
+    return lists.filter(
+      (l) => l.name.toLowerCase().includes(q) || (l.description ?? "").toLowerCase().includes(q),
+    );
+  });
 
   async function load() {
     try {
@@ -34,13 +45,27 @@
     if (!name.trim() || busy) return;
     busy = true;
     try {
-      const list = await api.createList(name.trim(), description.trim() || null, ranked);
+      const list = await api.createList(name.trim(), description.trim() || null, ranked, pinned);
       toast("List created", "success");
       push(`/lists/${encodeURIComponent(list.id)}`);
     } catch (e) {
       toastError(e);
     } finally {
       busy = false;
+    }
+  }
+
+  async function togglePin(l: ListSummary) {
+    if (pinBusy) return;
+    pinBusy = l.id;
+    try {
+      await api.setListPinned(l.id, !l.pinned);
+      toast(l.pinned ? "List unpinned" : "List pinned", "success");
+      await load();
+    } catch (e) {
+      toastError(e);
+    } finally {
+      pinBusy = null;
     }
   }
 
@@ -81,10 +106,16 @@
         </label>
       </div>
       <div class="form-foot">
-        <label class="ranked-check">
-          <input type="checkbox" bind:checked={ranked} />
-          <span>Ranked list</span>
-        </label>
+        <div class="checks">
+          <label class="ranked-check">
+            <input type="checkbox" bind:checked={ranked} />
+            <span>Ranked list</span>
+          </label>
+          <label class="ranked-check">
+            <input type="checkbox" bind:checked={pinned} />
+            <span>Pin to top</span>
+          </label>
+        </div>
         <button type="submit" class="btn-amber" disabled={busy || !name.trim()}>
           {busy ? "Creating…" : "Create list"}
         </button>
@@ -106,35 +137,69 @@
       </button>
     </div>
   {:else}
-    <div class="list-grid">
-      {#each lists as l (l.id)}
-        <div class="panel list-card">
-          <button type="button" class="list-main" onclick={() => open(l)}>
-            <div class="flex items-center gap-2">
-              <h3 class="list-name">{l.name}</h3>
-              {#if l.ranked}<span class="ranked-pill">Ranked</span>{/if}
-            </div>
-            {#if l.description}<p class="list-desc line-clamp-2">{l.description}</p>{/if}
-            <div class="list-meta muted">
-              <span>{l.count} item{l.count === 1 ? "" : "s"}</span>
-              <span>·</span>
-              <span>Updated {fmtDate(l.updatedAt, { month: "short", day: "numeric" })}</span>
-            </div>
-          </button>
-          <div class="list-actions">
-            {#if confirmDelete === l.id}
-              <span class="text-xs muted">Delete?</span>
-              <button type="button" class="mini danger" onclick={() => remove(l.id)}>Yes</button>
-              <button type="button" class="mini" onclick={() => (confirmDelete = null)}>No</button>
-            {:else}
-              <button type="button" class="icon-btn" aria-label="Delete list" onclick={() => (confirmDelete = l.id)}>
-                <Icon name="trash" size={16} />
-              </button>
-            {/if}
-          </div>
-        </div>
-      {/each}
+    <div class="search-row">
+      <div class="search-box">
+        <Icon name="search" size={15} />
+        <input
+          class="input-dark"
+          type="search"
+          bind:value={query}
+          placeholder="Search lists…"
+          aria-label="Search lists"
+          autocomplete="off"
+        />
+      </div>
+      {#if query.trim()}
+        <span class="muted text-xs">{filtered.length} of {lists.length} lists</span>
+      {/if}
     </div>
+    {#if filtered.length === 0}
+      <div class="panel empty mt-4">
+        <p class="font-semibold">No matching lists</p>
+        <p class="muted text-sm mt-1">Try a different name or description.</p>
+      </div>
+    {:else}
+      <div class="list-grid">
+        {#each filtered as l (l.id)}
+          <div class={l.pinned ? "panel list-card pinned" : "panel list-card"}>
+            <button type="button" class="list-main" onclick={() => open(l)}>
+              <div class="flex items-center gap-2 flex-wrap">
+                <h3 class="list-name">{l.name}</h3>
+                {#if l.ranked}<span class="ranked-pill">Ranked</span>{/if}
+                {#if l.pinned}<span class="pinned-pill">Pinned</span>{/if}
+              </div>
+              {#if l.description}<p class="list-desc line-clamp-2">{l.description}</p>{/if}
+              <div class="list-meta muted">
+                <span>{l.count} item{l.count === 1 ? "" : "s"}</span>
+                <span>·</span>
+                <span>Updated {fmtDate(l.updatedAt, { month: "short", day: "numeric" })}</span>
+              </div>
+            </button>
+            <div class="list-actions">
+              {#if confirmDelete === l.id}
+                <span class="text-xs muted">Delete?</span>
+                <button type="button" class="mini danger" onclick={() => remove(l.id)}>Yes</button>
+                <button type="button" class="mini" onclick={() => (confirmDelete = null)}>No</button>
+              {:else}
+                <button
+                  type="button"
+                  class={l.pinned ? "icon-btn pin active" : "icon-btn pin"}
+                  aria-label={l.pinned ? `Unpin ${l.name}` : `Pin ${l.name}`}
+                  title={l.pinned ? "Unpin from top" : "Pin to top"}
+                  disabled={pinBusy === l.id}
+                  onclick={() => togglePin(l)}
+                >
+                  <Icon name="bookmark" size={16} />
+                </button>
+                <button type="button" class="icon-btn" aria-label="Delete list" onclick={() => (confirmDelete = l.id)}>
+                  <Icon name="trash" size={16} />
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -174,6 +239,12 @@
     margin-top: 0.9rem;
     flex-wrap: wrap;
   }
+  .checks {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
   .ranked-check {
     display: flex;
     align-items: center;
@@ -186,6 +257,31 @@
     accent-color: var(--accent);
     width: 16px;
     height: 16px;
+  }
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 1.1rem;
+  }
+  .search-box {
+    position: relative;
+    flex: 1;
+    max-width: 420px;
+  }
+  .search-box :global(svg) {
+    position: absolute;
+    left: 0.75rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search-box .input-dark {
+    padding: 0.55rem 0.8rem 0.55rem 2.2rem;
+    font-size: 12.5px;
+    background-color: var(--panel-2);
+    border-color: transparent;
   }
   .list-grid {
     display: grid;
@@ -208,6 +304,9 @@
   .list-card:hover {
     background: var(--panel-2);
   }
+  .list-card.pinned {
+    border-color: rgba(var(--accent-rgb), 0.28);
+  }
   .list-main {
     flex: 1;
     min-width: 0;
@@ -227,6 +326,14 @@
     font-weight: 700;
     color: var(--accent);
     background: rgba(var(--accent-rgb), 0.13);
+    border-radius: 999px;
+    padding: 0.12rem 0.5rem;
+  }
+  .pinned-pill {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--teal);
+    background: rgba(var(--teal-rgb), 0.14);
     border-radius: 999px;
     padding: 0.12rem 0.5rem;
   }
@@ -259,6 +366,17 @@
   .icon-btn:hover {
     color: var(--danger);
     background: rgba(248, 113, 113, 0.1);
+  }
+  .icon-btn.pin:hover {
+    color: var(--accent-soft);
+    background: rgba(var(--accent-rgb), 0.12);
+  }
+  .icon-btn.pin.active {
+    color: var(--teal);
+    background: rgba(var(--teal-rgb), 0.12);
+  }
+  .icon-btn:disabled {
+    opacity: 0.5;
   }
   .mini {
     background: var(--chip);

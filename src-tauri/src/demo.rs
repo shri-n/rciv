@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection};
 
-use crate::db::media::data_json;
+use crate::db::media::{data_json, sync_media_tags};
 use crate::db::{new_id, now_ms};
 
 const DAY: i64 = 86_400_000;
@@ -25,6 +25,10 @@ fn insert_media(
     facts: &[(&str, &str)],
 ) -> Result<(), String> {
     let genres: Vec<String> = genres.iter().map(|s| s.to_string()).collect();
+    let genre_tags: Vec<(String, String)> = genres
+        .iter()
+        .map(|g| ("genre".to_string(), g.clone()))
+        .collect();
     let facts: Vec<(String, String)> = facts
         .iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -42,6 +46,7 @@ fn insert_media(
         params![id, kind, source, source_id, title, year, total, unit, data, now],
     )
     .map_err(|e| e.to_string())?;
+    sync_media_tags(conn, id, &genre_tags)?;
     Ok(())
 }
 
@@ -246,7 +251,7 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     // lists
     let list_id = new_id();
     conn.execute(
-        "INSERT INTO lists (id, name, description, ranked, updated_at) VALUES (?1, 'All-time favourites', 'The ones that stuck.', 1, ?2)",
+        "INSERT INTO lists (id, name, description, ranked, pinned, updated_at) VALUES (?1, 'All-time favourites', 'The ones that stuck.', 1, 1, ?2)",
         params![list_id, now],
     ).map_err(|e| e.to_string())?;
     for (i, media) in ["tmdb:movie:693134", "googlebooks:book:demo-piranesi", "anilist:anime:127230"].iter().enumerate() {
@@ -257,7 +262,7 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     }
     let list2 = new_id();
     conn.execute(
-        "INSERT INTO lists (id, name, description, ranked, updated_at) VALUES (?1, 'Watch with friends', NULL, 0, ?2)",
+        "INSERT INTO lists (id, name, description, ranked, pinned, updated_at) VALUES (?1, 'Watch with friends', NULL, 0, 0, ?2)",
         params![list2, now],
     ).map_err(|e| e.to_string())?;
     conn.execute(

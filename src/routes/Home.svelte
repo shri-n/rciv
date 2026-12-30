@@ -1,7 +1,7 @@
 <script lang="ts">
   import { push } from "svelte-spa-router";
   import { api, errorMessage, type ContinueItem, type HomeView } from "$lib/api";
-  import { fmtDate, fmtNumber } from "$lib/format";
+  import { fmtDate, fmtNumber, rewatchLabel } from "$lib/format";
   import { toast, toastError } from "$lib/toast.svelte";
   import ContinueCard from "$components/ContinueCard.svelte";
   import MediaCard from "$components/MediaCard.svelte";
@@ -148,7 +148,7 @@
               <div class="recent-title">{item.title}</div>
               <div class="recent-meta">
                 {#if item.rating != null}★ {fmtNumber(item.rating)}{/if}
-                {#if item.rewatch}<span class="rewatch" title="Rewatch">↻</span>{/if}
+                {#if item.rewatch}<span class="rewatch" title={rewatchLabel(item.type)}>↻</span>{/if}
                 {#if item.finishedAt}<span class="ml-auto">{fmtDate(item.finishedAt, { month: "short", day: "numeric" })}</span>{/if}
               </div>
             </div>

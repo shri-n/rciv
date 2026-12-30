@@ -12,19 +12,21 @@ fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ListSummary> {
         name: r.get(1)?,
         description: r.get(2)?,
         ranked: r.get::<_, i64>(3)? != 0,
-        smart_filter: r.get(4)?,
-        count: r.get(5)?,
-        updated_at: r.get(6)?,
+        pinned: r.get::<_, i64>(4)? != 0,
+        smart_filter: r.get(5)?,
+        count: r.get(6)?,
+        updated_at: r.get(7)?,
     })
 }
 
 pub fn list_lists(conn: &Connection) -> Result<Vec<ListSummary>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT l.id, l.name, l.description, l.ranked, l.smart_filter,
+            "SELECT l.id, l.name, l.description, l.ranked, l.pinned, l.smart_filter,
                     (SELECT COUNT(*) FROM list_items li WHERE li.list_id = l.id AND li.deleted_at IS NULL) AS cnt,
                     l.updated_at
-             FROM lists l WHERE l.deleted_at IS NULL ORDER BY l.updated_at DESC",
+             FROM lists l WHERE l.deleted_at IS NULL
+             ORDER BY l.pinned DESC, l.updated_at DESC",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -38,6 +40,7 @@ pub fn create_list(
     name: &str,
     description: Option<&str>,
     ranked: bool,
+    pinned: bool,
 ) -> Result<ListSummary, String> {
     let name = name.trim();
     if name.is_empty() {
@@ -47,8 +50,8 @@ pub fn create_list(
     let now = now_ms();
     let desc = description.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
     conn.execute(
-        "INSERT INTO lists (id, name, description, ranked, smart_filter, updated_at) VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
-        params![id, name, desc, if ranked { 1 } else { 0 }, now],
+        "INSERT INTO lists (id, name, description, ranked, pinned, smart_filter, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+        params![id, name, desc, if ranked { 1 } else { 0 }, if pinned { 1 } else { 0 }, now],
     )
     .map_err(|e| format!("Could not create list: {e}"))?;
     Ok(ListSummary {
@@ -56,10 +59,25 @@ pub fn create_list(
         name: name.to_string(),
         description: desc,
         ranked,
+        pinned,
         smart_filter: None,
         count: 0,
         updated_at: now,
     })
+}
+
+pub fn set_list_pinned(conn: &Connection, list_id: &str, pinned: bool) -> Result<(), String> {
+    let now = now_ms();
+    let changed = conn
+        .execute(
+            "UPDATE lists SET pinned = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+            params![if pinned { 1 } else { 0 }, now, list_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("List not found.".into());
+    }
+    Ok(())
 }
 
 pub fn delete_list(conn: &Connection, list_id: &str) -> Result<(), String> {
@@ -80,7 +98,7 @@ pub fn delete_list(conn: &Connection, list_id: &str) -> Result<(), String> {
 pub fn list_detail(conn: &Connection, list_id: &str) -> Result<ListDetail, String> {
     let list = conn
         .query_row(
-            "SELECT l.id, l.name, l.description, l.ranked, l.smart_filter,
+            "SELECT l.id, l.name, l.description, l.ranked, l.pinned, l.smart_filter,
                     (SELECT COUNT(*) FROM list_items li WHERE li.list_id = l.id AND li.deleted_at IS NULL) AS cnt,
                     l.updated_at
              FROM lists l WHERE l.id = ?1 AND l.deleted_at IS NULL",
