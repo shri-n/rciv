@@ -83,10 +83,13 @@
     backdrop-filter: blur(3px);
     display: grid;
     place-items: center;
-    padding: 1rem;
+    padding: max(1rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px))
+      max(1rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
   }
   .dialog {
     width: min(460px, 100%);
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
     background: var(--panel);
     padding: 1.1rem;
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);

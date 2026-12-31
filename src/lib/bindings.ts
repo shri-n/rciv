@@ -47,6 +47,7 @@ export const commands = {
 	setApiKey: (provider: string, value: string) => typedError<null, string>(__TAURI_INVOKE("set_api_key", { provider, value })),
 	clearApiKey: (provider: string) => typedError<null, string>(__TAURI_INVOKE("clear_api_key", { provider })),
 	exportJson: () => typedError<string, string>(__TAURI_INVOKE("export_json")),
+	exportJsonFile: () => typedError<string, string>(__TAURI_INVOKE("export_json_file")),
 };
 
 /* Types */

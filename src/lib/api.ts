@@ -69,6 +69,7 @@ export const api = {
   setApiKey: (provider: string, value: string) => unwrap(commands.setApiKey(provider, value)),
   clearApiKey: (provider: string) => unwrap(commands.clearApiKey(provider)),
   exportJson: () => unwrap(commands.exportJson()),
+  exportJsonFile: () => unwrap(commands.exportJsonFile()),
 };
 
 export function errorMessage(e: unknown): string {

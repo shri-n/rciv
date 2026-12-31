@@ -51,7 +51,9 @@ to the real Rust/SQLite backend.
   - RAWG for games (requires API key; pulls platforms, stores, tags, developers, publishers, ESRB
     and series)
   - Manual `custom` entries
-  - API keys are stored in the OS keychain via `keyring`, never in SQLite or the repo.
+  - API keys are stored in the OS keychain via `keyring`, never in SQLite or the repo. On Android
+    the keys are stored with the Android Keystore via `android-native-keyring-store` (keyring's
+    desktop store has no Android backend).
 - **Imported metadata tags:** full detail lookups save tags in `media_tags` (kind + name), separate
   from personal `tags` / `entry_tags`. The detail view groups them (Genres, Directors, Cast, Studios,
   Platforms, Authors, …) and each tag is clickable, opening the Library filtered to entries with that
@@ -125,9 +127,14 @@ npm run tauri build  # release binary + bundles
 ### API keys
 
 - **TMDB** (movies & TV) and **RAWG** (games) need free API keys. Enter them in
-  **Import / Export → API keys**; they go to the OS keychain.
+  **Import / Export → API keys** (on phones: the ⚙ button in the header); they go to the OS keychain
+  (Android Keystore on Android).
 - **AniList** (anime & manga), **Google Books** and **Open Library** (books) work without keys.
-- If a required key is missing, Search shows the error with a shortcut to Settings. Book search
+- If a required key is missing or the keychain cannot be opened, Search shows the error with a
+  shortcut to Settings.
+- **Export JSON** writes a timestamped `rciv-backup-*.json` to your Downloads folder (or the app's
+  backups folder on older Android versions). Themes now also live in **Import / Export → Appearance**
+  so they are reachable on mobile. Book search
   falls back to Open Library automatically when Google Books is unavailable/rate-limited.
 
 ## Project layout

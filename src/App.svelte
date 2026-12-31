@@ -149,6 +149,15 @@
   <div class="main-col">
     <header class="top-head">
       <button type="button" class="brand small mobile-brand" onclick={() => push("/")}>rciv</button>
+      <button
+        type="button"
+        class={isActive("/settings") ? "mobile-settings active" : "mobile-settings"}
+        aria-label="Import, export, themes and API keys"
+        title="Import / Export"
+        onclick={() => push("/settings")}
+      >
+        <Icon name="settings" size={19} />
+      </button>
       <div class="search-area">
         <form class="search-form" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
           <Icon name="search" size={19} class="absolute left-[13px] text-[var(--muted)] pointer-events-none" />
@@ -202,6 +211,7 @@
   .app-shell {
     display: flex;
     height: 100%;
+    height: 100dvh;
     width: 100%;
     background: var(--bg);
     overflow: hidden;
@@ -211,7 +221,8 @@
     flex-shrink: 0;
     display: none;
     flex-direction: column;
-    padding: 1.5rem 1.15rem 1.25rem;
+    padding: calc(1.5rem + env(safe-area-inset-top, 0px)) 1.15rem 1.25rem
+      max(1.15rem, env(safe-area-inset-left, 0px));
     border-right: 1px solid rgba(255, 255, 255, 0.045);
     background: var(--sidebar);
     overflow-y: auto;
@@ -399,7 +410,8 @@
     display: flex;
     align-items: center;
     gap: 0.9rem;
-    padding: 0.85rem 1rem 0.7rem;
+    padding: calc(0.85rem + env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px))
+      0.7rem max(1rem, env(safe-area-inset-left, 0px));
     border-bottom: 1px solid rgba(255, 255, 255, 0.045);
   }
   .search-area {
@@ -426,6 +438,28 @@
     align-self: flex-start;
     padding-top: 0.55rem;
   }
+  .mobile-settings {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 12px;
+    background: var(--chip);
+    color: var(--text-soft);
+    transition:
+      background 0.15s ease,
+      color 0.15s ease;
+  }
+  .mobile-settings:active {
+    background: var(--chip-hover);
+  }
+  .mobile-settings.active {
+    background: rgba(var(--accent-rgb), 0.16);
+    color: var(--accent-soft);
+  }
   .main-scroll {
     flex: 1;
     overflow-y: auto;
@@ -435,7 +469,8 @@
   .main-inner {
     width: 100%;
     margin: 0 auto;
-    padding: 1.15rem 1rem 2.5rem;
+    padding: 1.15rem max(1rem, env(safe-area-inset-right, 0px)) 2.5rem
+      max(1rem, env(safe-area-inset-left, 0px));
   }
   .bottom-nav {
     display: flex;
@@ -443,7 +478,8 @@
     justify-content: space-around;
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     background: var(--sidebar);
-    padding: 0.4rem 0.25rem calc(0.4rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.4rem max(0.25rem, env(safe-area-inset-right, 0px))
+      calc(0.4rem + env(safe-area-inset-bottom, 0px)) max(0.25rem, env(safe-area-inset-left, 0px));
   }
   .bnav-item {
     flex: 1;
@@ -467,7 +503,8 @@
       display: flex;
     }
     .bottom-nav,
-    .mobile-brand {
+    .mobile-brand,
+    .mobile-settings {
       display: none;
     }
     .top-head {
@@ -481,8 +518,61 @@
     }
   }
   @media (max-width: 767px) {
+    .top-head {
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.55rem;
+      padding: calc(0.65rem + env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px))
+        0.65rem max(1rem, env(safe-area-inset-left, 0px));
+    }
+    .mobile-brand {
+      align-self: center;
+      padding-top: 0;
+      font-size: 18px;
+    }
+    .mobile-settings {
+      display: inline-flex;
+      margin-left: auto;
+    }
+    .search-area {
+      order: 3;
+      flex: 1 0 100%;
+      flex-direction: column;
+      align-items: stretch;
+      flex-wrap: nowrap;
+      gap: 0.5rem;
+    }
+    .search-form {
+      flex: 1 1 auto;
+      width: 100%;
+      max-width: none;
+      min-width: 0;
+      height: 42px;
+    }
+    .search-form kbd {
+      display: none;
+    }
+    .kind-chips {
+      width: 100%;
+      min-width: 0;
+      flex-wrap: nowrap;
+      justify-content: flex-start;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+    }
+    .kind-chips::-webkit-scrollbar {
+      display: none;
+    }
+    .kind-chips .chip {
+      flex-shrink: 0;
+      padding: 0.34rem 0.72rem;
+      font-size: 0.8rem;
+    }
     .main-inner {
-      padding-bottom: 1.5rem;
+      padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
     }
   }
 </style>

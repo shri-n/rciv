@@ -2897,7 +2897,8 @@
     backdrop-filter: blur(3px);
     display: grid;
     place-items: center;
-    padding: 1rem;
+    padding: max(1rem, env(safe-area-inset-top, 0px)) max(1rem, env(safe-area-inset-right, 0px))
+      max(1rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
   }
   .dialog {
     width: min(440px, 100%);
@@ -2962,6 +2963,7 @@
   .edit-dialog {
     width: min(680px, 100%);
     max-height: calc(100vh - 2rem);
+    max-height: calc(100dvh - 2rem);
     overflow-y: auto;
   }
   .edit-grid {

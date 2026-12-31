@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, errorMessage, type KeyStatus } from "$lib/api";
+  import { api, type KeyStatus } from "$lib/api";
+  import { THEMES, setTheme, themeState } from "$lib/theme.svelte";
   import { toast, toastError } from "$lib/toast.svelte";
   import Icon from "$components/Icon.svelte";
 
@@ -59,19 +60,8 @@
     if (exporting) return;
     exporting = true;
     try {
-      const json = await api.exportJson();
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      const d = new Date();
-      const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-      a.href = url;
-      a.download = `rciv-backup-${stamp}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
-      toast("Backup exported", "success");
+      const savedTo = await api.exportJsonFile();
+      toast(`Backup saved to ${savedTo}`, "success");
     } catch (e) {
       toastError(e);
     } finally {
@@ -82,7 +72,40 @@
 
 <div class="fade-up max-w-[820px]">
   <h1 class="page-title">Import / Export</h1>
-  <p class="muted text-sm -mt-1">API keys, backups and data sources. Everything is stored on this device.</p>
+  <p class="muted text-sm -mt-1">API keys, backups, themes and data sources. Everything is stored on this device.</p>
+
+  <section class="panel section">
+    <div class="sec-head">
+      <div class="sec-icon"><Icon name="palette" size={19} /></div>
+      <div>
+        <h2>Appearance</h2>
+        <p>Choose a color theme. It applies instantly and is remembered on this device.</p>
+      </div>
+    </div>
+    <div class="theme-grid" role="group" aria-label="Theme">
+      {#each THEMES as t (t.id)}
+        <button
+          type="button"
+          class={themeState.id === t.id ? "theme-option active" : "theme-option"}
+          onclick={() => setTheme(t.id)}
+          title={t.description}
+          aria-pressed={themeState.id === t.id}
+        >
+          <span
+            class="theme-swatch"
+            style:background={`linear-gradient(135deg, ${t.bg} 0 42%, ${t.panel} 42% 70%, ${t.accent} 70%)`}
+          ></span>
+          <span class="theme-copy">
+            <span class="theme-option-name">{t.name}</span>
+            <span class="theme-desc">{t.description}</span>
+          </span>
+          {#if themeState.id === t.id}
+            <span class="theme-check"><Icon name="check" size={15} /></span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+  </section>
 
   <section class="panel section">
     <div class="sec-head">
@@ -215,6 +238,67 @@
     margin: 0.25rem 0 0;
     line-height: 1.45;
   }
+  .theme-grid {
+    margin-top: 1rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0.5rem;
+  }
+  .theme-option {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    width: 100%;
+    min-width: 0;
+    padding: 0.65rem 0.7rem;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+    border-radius: 13px;
+    background: var(--panel-2);
+    color: var(--text-soft);
+    text-align: left;
+    transition:
+      border-color 0.15s ease,
+      background 0.15s ease;
+  }
+  .theme-option:hover {
+    background: var(--chip);
+  }
+  .theme-option.active {
+    border-color: rgba(var(--accent-rgb), 0.55);
+    background: rgba(var(--accent-rgb), 0.1);
+    color: var(--text);
+  }
+  .theme-swatch {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    flex-shrink: 0;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  .theme-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+    flex: 1;
+  }
+  .theme-option-name {
+    font-size: 12.5px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .theme-desc {
+    font-size: 10.5px;
+    color: var(--muted);
+    line-height: 1.3;
+  }
+  .theme-check {
+    color: var(--accent);
+    display: inline-flex;
+    flex-shrink: 0;
+  }
   .keys {
     margin-top: 1rem;
     display: flex;
@@ -259,8 +343,8 @@
     flex-wrap: wrap;
   }
   .key-form .input-dark {
-    flex: 1;
-    min-width: 200px;
+    flex: 1 1 200px;
+    min-width: 0;
     font-size: 12.5px;
     padding-top: 0.55rem;
     padding-bottom: 0.55rem;

@@ -74,9 +74,9 @@
   }
   @media (max-width: 767px) {
     .toast-host {
-      left: 1rem;
-      right: 1rem;
-      bottom: 5.5rem;
+      left: max(1rem, env(safe-area-inset-left, 0px));
+      right: max(1rem, env(safe-area-inset-right, 0px));
+      bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
       max-width: none;
     }
   }

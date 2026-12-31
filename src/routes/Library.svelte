@@ -280,6 +280,8 @@
   }
   .tool-select {
     width: auto;
+    max-width: 100%;
+    min-width: 0;
     height: 38px;
     padding-top: 0;
     padding-bottom: 0;
@@ -344,5 +346,30 @@
     align-items: center;
     text-align: center;
     padding: 2.4rem 1.25rem;
+  }
+  @media (max-width: 639px) {
+    .toolbar {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+    .tool-select {
+      width: 100%;
+    }
+    .fav-chip {
+      height: 38px;
+      justify-content: center;
+      padding-top: 0;
+      padding-bottom: 0;
+      font-size: 12px;
+    }
+    .lib-search {
+      grid-column: 1 / -1;
+      margin-left: 0;
+      width: 100%;
+    }
+    .search-input {
+      width: 100%;
+    }
   }
 </style>

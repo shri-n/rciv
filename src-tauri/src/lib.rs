@@ -3,6 +3,7 @@ mod commands;
 mod db;
 #[cfg(debug_assertions)]
 mod demo;
+mod export_file;
 mod keys;
 mod models;
 #[cfg(test)]
@@ -60,9 +61,12 @@ pub fn run() {
         commands::set_api_key,
         commands::clear_api_key,
         commands::export_json,
+        commands::export_json_file,
     ]);
 
-    #[cfg(debug_assertions)]
+    // Only desktop debug builds can write to the source tree; mobile builds run
+    // from a read-only app bundle, so exporting bindings there aborts the app.
+    #[cfg(all(debug_assertions, not(mobile)))]
     {
         let bindings_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../src/lib/bindings.ts");

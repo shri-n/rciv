@@ -368,6 +368,7 @@ pub fn delete_goal(db: State<'_, Db>, goal_id: String) -> Result<(), String> {
 #[tauri::command]
 #[specta::specta]
 pub fn key_status() -> Vec<KeyStatus> {
+    let backend_error = keys::backend_status().err();
     keys::PROVIDERS
         .iter()
         .map(|(id, label, note)| KeyStatus {
@@ -375,7 +376,10 @@ pub fn key_status() -> Vec<KeyStatus> {
             label: label.to_string(),
             configured: keys::get_key(id).is_some(),
             kind: "apiKey".into(),
-            note: note.to_string(),
+            note: match &backend_error {
+                Some(err) => format!("{note} — keychain unavailable: {err}"),
+                None => note.to_string(),
+            },
         })
         .collect()
 }
@@ -402,4 +406,11 @@ pub fn clear_api_key(provider: String) -> Result<(), String> {
 #[specta::specta]
 pub fn export_json(db: State<'_, Db>) -> Result<String, String> {
     with_conn(&db, |c| do_export(c))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn export_json_file(app: tauri::AppHandle, db: State<'_, Db>) -> Result<String, String> {
+    let json = with_conn(&db, |c| do_export(c))?;
+    crate::export_file::save_backup(&app, &json)
 }
