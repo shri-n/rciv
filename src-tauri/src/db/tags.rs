@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::{new_id, now_ms};
+use super::{entry_tag_id, now_ms, tag_id};
 
 fn normalize_tags(tags: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -58,7 +58,7 @@ fn ensure_tag(conn: &Connection, name: &str, now: i64) -> Result<String, String>
         }
         return Ok(id);
     }
-    let id = new_id();
+    let id = tag_id(name);
     conn.execute(
         "INSERT INTO tags (id, name, updated_at) VALUES (?1, ?2, ?3)",
         params![id, name, now],
@@ -97,7 +97,7 @@ pub fn set_entry_tags(conn: &Connection, media_id: &str, tags: &[String]) -> Res
              VALUES (?1, ?2, ?3, ?4, NULL)
              ON CONFLICT(entry_id, tag_id) DO UPDATE SET
                deleted_at = NULL, updated_at = excluded.updated_at",
-            params![new_id(), entry_id, tag_id, now],
+            params![entry_tag_id(&entry_id, &tag_id), entry_id, tag_id, now],
         )
         .map_err(|e| format!("Could not attach tag: {e}"))?;
     }

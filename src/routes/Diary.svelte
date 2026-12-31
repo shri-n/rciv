@@ -7,34 +7,57 @@
   import Poster from "$components/Poster.svelte";
   import Icon from "$components/Icon.svelte";
 
+  const PAGE_SIZE = 50;
   let includeProgress = $state(false);
   let items = $state<DiaryItem[]>([]);
+  let total = $state(0);
   let loading = $state(true);
+  let loadingMore = $state(false);
   let error = $state<string | null>(null);
   let revealed = $state<Record<string, boolean>>({});
+  let loadEpoch = 0;
 
   $effect(() => {
     const withProgress = includeProgress;
+    const epoch = ++loadEpoch;
     let cancelled = false;
     loading = true;
+    loadingMore = false;
     api
-      .diary(withProgress)
+      .diaryPage(withProgress, PAGE_SIZE, 0)
       .then((res) => {
-        if (cancelled) return;
-        items = res;
+        if (cancelled || epoch !== loadEpoch) return;
+        items = res.items;
+        total = res.total;
         error = null;
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (cancelled || epoch !== loadEpoch) return;
         error = errorMessage(e);
       })
       .finally(() => {
-        if (!cancelled) loading = false;
+        if (!cancelled && epoch === loadEpoch) loading = false;
       });
     return () => {
       cancelled = true;
     };
   });
+
+  async function loadMore() {
+    if (loading || loadingMore || items.length >= total) return;
+    const epoch = loadEpoch;
+    loadingMore = true;
+    try {
+      const res = await api.diaryPage(includeProgress, PAGE_SIZE, items.length);
+      if (epoch !== loadEpoch) return;
+      items = [...items, ...res.items];
+      total = res.total;
+    } catch (e) {
+      if (epoch === loadEpoch) toastError(e);
+    } finally {
+      if (epoch === loadEpoch) loadingMore = false;
+    }
+  }
 
   const groups = $derived.by(() => {
     const out: { key: string; items: DiaryItem[]; label: string }[] = [];
@@ -146,6 +169,13 @@
           </div>
         </section>
       {/each}
+      {#if items.length < total}
+        <div class="load-more-wrap">
+          <button type="button" class="btn-ghost load-more-btn" onclick={loadMore} disabled={loadingMore || loading}>
+            {loadingMore ? "Loading…" : `Load more (${items.length} of ${total})`}
+          </button>
+        </div>
+      {/if}
     </div>
   {/if}
 </div>
@@ -298,6 +328,16 @@
     font-size: 10.5px;
     color: var(--dim);
     padding-top: 0.2rem;
+  }
+  .load-more-wrap {
+    display: flex;
+    justify-content: center;
+    margin-top: 1.4rem;
+    padding-bottom: 0.4rem;
+  }
+  .load-more-btn {
+    min-width: 190px;
+    justify-content: center;
   }
   .dim {
     opacity: 0.65;

@@ -2,6 +2,7 @@
   import { push, router } from "svelte-spa-router";
   import { api, errorMessage, type Card, type LibraryFilter } from "$lib/api";
   import { tagKindLabel } from "$lib/format";
+  import { toastError } from "$lib/toast.svelte";
   import Icon from "$components/Icon.svelte";
   import MediaCard from "$components/MediaCard.svelte";
 
@@ -44,9 +45,13 @@
   let personalTag = $state<string | null>(null);
   let lastQuery = "";
 
+  const PAGE_SIZE = 60;
   let cards = $state<Card[]>([]);
+  let total = $state(0);
   let loading = $state(true);
+  let loadingMore = $state(false);
   let error = $state<string | null>(null);
+  let loadEpoch = 0;
 
   const hasFilters = $derived(
     kind !== "all" || status !== "any" || favOnly || q.trim() !== "" || !!metaTag || !!personalTag,
@@ -71,8 +76,8 @@
     }
   });
 
-  $effect(() => {
-    const f: LibraryFilter = {
+  function currentFilter(): LibraryFilter {
+    return {
       kind: kind === "all" ? null : kind,
       status: status === "any" ? null : status,
       favorite: favOnly ? true : null,
@@ -83,26 +88,49 @@
       metaTag,
       metaTagKind,
     };
+  }
+
+  $effect(() => {
+    const f = currentFilter();
+    const epoch = ++loadEpoch;
     let cancelled = false;
     loading = true;
+    loadingMore = false;
     api
-      .library(f)
+      .libraryPage(f, PAGE_SIZE, 0)
       .then((res) => {
-        if (cancelled) return;
-        cards = res;
+        if (cancelled || epoch !== loadEpoch) return;
+        cards = res.items;
+        total = res.total;
         error = null;
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (cancelled || epoch !== loadEpoch) return;
         error = errorMessage(e);
       })
       .finally(() => {
-        if (!cancelled) loading = false;
+        if (!cancelled && epoch === loadEpoch) loading = false;
       });
     return () => {
       cancelled = true;
     };
   });
+
+  async function loadMore() {
+    if (loading || loadingMore || cards.length >= total) return;
+    const epoch = loadEpoch;
+    loadingMore = true;
+    try {
+      const res = await api.libraryPage(currentFilter(), PAGE_SIZE, cards.length);
+      if (epoch !== loadEpoch) return;
+      cards = [...cards, ...res.items];
+      total = res.total;
+    } catch (e) {
+      if (epoch === loadEpoch) toastError(e);
+    } finally {
+      if (epoch === loadEpoch) loadingMore = false;
+    }
+  }
 
   function clearFilters() {
     kind = "all";
@@ -127,7 +155,7 @@
   <div class="lib-head">
     <div class="flex items-baseline gap-3">
       <h1 class="page-title">Library</h1>
-      <span class="count muted">{cards.length} item{cards.length === 1 ? "" : "s"}</span>
+      <span class="count muted">{total} item{total === 1 ? "" : "s"}</span>
     </div>
     <div class="view-toggle">
       <button type="button" class={view === "grid" ? "vt-btn active" : "vt-btn"} onclick={() => (view = "grid")} title="Grid view">
@@ -213,6 +241,13 @@
         <MediaCard {card} layout={view} />
       {/each}
     </div>
+    {#if cards.length < total}
+      <div class="load-more-wrap">
+        <button type="button" class="btn-ghost load-more-btn" onclick={loadMore} disabled={loadingMore || loading}>
+          {loadingMore ? "Loading…" : `Load more (${cards.length} of ${total})`}
+        </button>
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -339,6 +374,16 @@
   .items-area.dim {
     opacity: 0.65;
     transition: opacity 0.15s ease;
+  }
+  .load-more-wrap {
+    display: flex;
+    justify-content: center;
+    margin-top: 1.4rem;
+    padding-bottom: 0.4rem;
+  }
+  .load-more-btn {
+    min-width: 190px;
+    justify-content: center;
   }
   .empty-state {
     display: flex;

@@ -13,6 +13,8 @@ async function unwrap<T>(p: Promise<Res<T>>): Promise<T> {
 export const api = {
   home: () => unwrap(commands.home()),
   library: (f: Parameters<typeof commands.library>[0]) => unwrap(commands.library(f)),
+  libraryPage: (f: Parameters<typeof commands.libraryPage>[0], limit: number, offset: number) =>
+    unwrap(commands.libraryPage(f, limit, offset)),
   search: (q: string, kind: string) => unwrap(commands.search(q, kind)),
   addMedia: (mediaId: string) => unwrap(commands.addMedia(mediaId)),
   addCustom: (draft: Parameters<typeof commands.addCustom>[0]) => unwrap(commands.addCustom(draft)),
@@ -50,6 +52,8 @@ export const api = {
   setFavorite: (mediaId: string, favorite: boolean) => unwrap(commands.setFavorite(mediaId, favorite)),
   deleteEntry: (mediaId: string) => unwrap(commands.deleteEntry(mediaId)),
   diary: (includeProgress: boolean) => unwrap(commands.diary(includeProgress)),
+  diaryPage: (includeProgress: boolean, limit: number, offset: number) =>
+    unwrap(commands.diaryPage(includeProgress, limit, offset)),
   stats: (period: string, from: number | null = null, to: number | null = null) => unwrap(commands.stats(period, from, to)),
   timeline: (period: string, from: number | null = null, to: number | null = null) =>
     unwrap(commands.timeline(period, from, to)),
@@ -70,6 +74,12 @@ export const api = {
   clearApiKey: (provider: string) => unwrap(commands.clearApiKey(provider)),
   exportJson: () => unwrap(commands.exportJson()),
   exportJsonFile: () => unwrap(commands.exportJsonFile()),
+  syncInfo: () => unwrap(commands.syncInfo()),
+  syncRegenerateToken: () => unwrap(commands.syncRegenerateToken()),
+  syncSetPeer: (host: string, port: number, token: string) =>
+    unwrap(commands.syncSetPeer(host, port, token)),
+  syncClearPeer: () => unwrap(commands.syncClearPeer()),
+  syncNow: () => unwrap(commands.syncNow()),
 };
 
 export function errorMessage(e: unknown): string {

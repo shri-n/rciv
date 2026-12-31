@@ -6,20 +6,24 @@ mod demo;
 mod export_file;
 mod keys;
 mod models;
+mod sync;
 #[cfg(test)]
 mod tests;
 
 use std::sync::Mutex;
 use tauri::Manager;
-use tauri_specta::{collect_commands, Builder};
+use tauri_specta::{collect_commands, collect_events, Builder};
 
 use db::Db;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let specta_builder = Builder::<tauri::Wry>::new().commands(collect_commands![
+    let specta_builder = Builder::<tauri::Wry>::new()
+        .events(collect_events![models::SyncMerged])
+        .commands(collect_commands![
         commands::home,
         commands::library,
+        commands::library_page,
         commands::search,
         commands::add_media,
         commands::add_custom,
@@ -44,6 +48,7 @@ pub fn run() {
         commands::set_favorite,
         commands::delete_entry,
         commands::diary,
+        commands::diary_page,
         commands::stats,
         commands::timeline,
         commands::lists,
@@ -62,6 +67,11 @@ pub fn run() {
         commands::clear_api_key,
         commands::export_json,
         commands::export_json_file,
+        commands::sync_info,
+        commands::sync_regenerate_token,
+        commands::sync_set_peer,
+        commands::sync_clear_peer,
+        commands::sync_now,
     ]);
 
     // Only desktop debug builds can write to the source tree; mobile builds run
@@ -94,6 +104,17 @@ pub fn run() {
             app.manage(Db {
                 conn: Mutex::new(conn),
             });
+            #[cfg(not(target_os = "android"))]
+            {
+                // Make sure the desktop has a pairing token, then start the LAN sync server.
+                if keys::get_key(sync::TOKEN_KEY).is_none() {
+                    let token = sync::generate_token();
+                    if let Err(e) = keys::set_key(sync::TOKEN_KEY, &token) {
+                        eprintln!("could not store sync token: {e}");
+                    }
+                }
+                sync::server::start(app.handle().clone());
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

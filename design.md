@@ -58,23 +58,40 @@ const cards = await invoke<Card[]>('library', { f });
 
 Adapters implement `trait Source { search(q), get(id) }` and return normalized structs. Cache all results in `media`. Manual entry as fallback. Keys are entered once in Settings and stored in the OS keychain (`keyring`), never compiled in or committed. TMDB/RAWG are non-commercial and need attribution.
 
-## Sync (Syncthing, per-device change files, all in Rust)
+## Sync (direct HTTP over the LAN, all in Rust)
 ```
-SQLite (private, outside sync folder)
-   │ export changed rows        ▲ merge other devices' files
-   ▼                            │
-sync/device-<id>.jsonl  ──Syncthing P2P──►  other devices
+Phone app ──POST /sync (Bearer token, JSON)──► Desktop app (axum, desktop only)
 ```
-- Each device writes only its own JSONL, so there are no file conflicts.
-- Row format: table, id, fields, `updated_at`, `deleted_at`. Sync every table except `meta`, and `media` only where `source='custom'`.
-- Export after each change (debounced) and on close. Merge on launch and when the `notify` watcher sees a new file.
-- Merge per row by UUID: insert if missing, otherwise apply only if incoming `updated_at` is newer. It is idempotent and runs in a single `conn.transaction()`. Last-write-wins is enough for one user.
-- Track `last_export_at` and per-peer last-merged timestamps in `meta`.
-- Optional (via `reqwest`): `POST /rest/db/scan?folder=<id>` with the `X-API-Key` header to push immediately, and `/rest/events` to detect arrivals.
-- Desktop: run Syncthing at login. Android: Syncthing-Fork, run separately.
-- Limitation: devices only sync while online together. Fix with an always-on relay device if needed.
-- Backups: a full JSON export. Sync is not a backup.
-- Later: LAN sync (axum + mDNS + pinned TLS, about 1–2 weeks) behind a `Transport` trait.
+- Direct device-to-device sync, no Syncthing and no JSONL change files.
+- **IDs:** independently createable rows use deterministic UUIDv5 IDs: `entries` (media id), `tags`
+  (lowercased name), collection `edges` (parent, child, kind), `list_items` (list, media),
+  `entry_tags` (entry, tag), `media_tags` (media, kind, name). Sessions, events, lists, custom media
+  and API structure edges (`struct:parent:child`) keep random/other IDs. Re-adding a deleted row
+  updates it and clears `deleted_at`. Renaming a tag means delete the old row, create the new one and
+  move its links.
+- **Sessions** have `created_at` (backfilled from `started_at`/`updated_at`); ordering never relies on
+  SQLite `rowid`.
+- **Data:** every table except local-only `meta` syncs, including all `media` rows and soft-deleted
+  rows. `updated_at` is a strictly increasing ms clock per device.
+- **Merge:** one rule for every table: insert if the ID is new, otherwise overwrite only if the
+  incoming `updated_at` is newer (last-write-wins by each device's clock, so keep clocks automatic).
+  Each merge runs in one transaction with deferred foreign keys. Merging the same rows twice changes
+  nothing.
+- **Protocol:** phone records its time, collects local rows with `updated_at >= last local sync`,
+  POSTs them with `since_peer` (last PC time, 0 first time) and `schema_version`. PC rejects a
+  different schema version; otherwise it records its time, collects rows changed since `since_peer`,
+  merges the phone's rows and replies with its rows and its new time. Phone merges the reply and
+  stores both new times in `meta` atomically; on any failure it saves neither.
+- **Server:** `axum` desktop-only task while the app is open, default port `47800`, body limit 64 MB
+  for the first sync, bearer token in the OS keychain (`sync_token`). Settings shows this PC's LAN IP,
+  port and token.
+- **Client:** `reqwest` in Rust on the phone; never holds the DB lock across `.await`. Settings stores
+  the PC host/port and token, has a Sync button and shows the last sync time.
+- **UI refresh:** Rust emits `sync-merged` (`SyncMerged`) after a merge; the frontend listens through
+  generated bindings and reloads open screens.
+- **Limits:** plain HTTP — trusted local networks only. Devices sync when both apps are reachable;
+  no always-on relay. JSON backup export stays separate (sync is not a backup).
+- **Later:** LAN discovery/pairing QR, TLS, LAN transport behind a trait if needed.
 
 ## Data model
 - UUID primary keys. `updated_at` (ms) and soft `deleted_at` on every table.
@@ -193,4 +210,4 @@ WHERE g.parent_id=? AND g.kind='collection' AND g.deleted_at IS NULL;
 5. Detail view, timeline, progress commands
 6. Home, Stats, Diary, Lists
 7. Imports (Letterboxd, MAL, Goodreads)
-8. Syncthing wiring, folder watcher, sync status UI
+8. HTTP sync (deterministic IDs, server, client, settings UI)

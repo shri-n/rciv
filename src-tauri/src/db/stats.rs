@@ -69,7 +69,7 @@ fn load_finished(conn: &Connection) -> Result<Vec<FinishedSession>, String> {
             "SELECT m.type, m.unit, m.total, s.position, s.rating, s.ended_at, m.data,
                     m.id, m.year, COALESCE(e.favorite, 0),
                     (SELECT COUNT(*) FROM sessions s2
-                     WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND s2.rowid <= s.rowid)
+                     WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND (s2.created_at, s2.id) <= (s.created_at, s.id))
              FROM sessions s
              JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
              JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
@@ -652,7 +652,7 @@ fn goals_for_year(
     let start = local_ms(year as i32, 1, 1, 0, 0, 0);
     let end = local_ms(year as i32 + 1, 1, 1, 0, 0, 0);
     let mut stmt = conn
-        .prepare("SELECT id, COALESCE(type,'all'), year, target FROM goals WHERE deleted_at IS NULL AND year = ?1 ORDER BY rowid ASC")
+        .prepare("SELECT id, COALESCE(type,'all'), year, target FROM goals WHERE deleted_at IS NULL AND year = ?1 ORDER BY id ASC")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([year], |r| {

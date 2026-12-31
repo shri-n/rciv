@@ -102,7 +102,7 @@ fn load_session_events(
             "SELECT ev.type, ev.at, ev.value, ev.season, COALESCE(ev.unit, ?2), ev.note
              FROM events ev
              WHERE ev.session_id = ?1 AND ev.deleted_at IS NULL
-             ORDER BY ev.at ASC, ev.rowid ASC",
+             ORDER BY ev.at ASC, ev.updated_at ASC, ev.id ASC",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -135,7 +135,7 @@ pub fn timeline(
             "SELECT s.id, s.status, s.started_at, s.ended_at, s.rating,
                     m.id, m.title, m.type, m.cover, m.year, m.total, m.unit,
                     (SELECT COUNT(*) FROM sessions s2
-                     WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND s2.rowid <= s.rowid)
+                     WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND (s2.created_at, s2.id) <= (s.created_at, s.id))
              FROM sessions s
              JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
              JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
@@ -149,7 +149,7 @@ pub fn timeline(
                      AND ev.at >= ?1 AND ev.at < ?2
                  )
                )
-             ORDER BY lower(m.title) ASC, s.rowid ASC",
+             ORDER BY lower(m.title) ASC, s.created_at ASC, s.id ASC",
         )
         .map_err(|e| e.to_string())?;
     let session_rows = stmt

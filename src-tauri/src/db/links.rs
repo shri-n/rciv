@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::media::{add_custom, data_json, get_media, MediaData, MediaRow};
 use super::progress::derive_collection_rollups;
-use super::{new_id, now_ms};
+use super::{collection_edge_id, new_id, now_ms};
 use crate::models::{CollectionLink, CustomMediaDraft};
 
 /// True when `parent_id` is already reachable from `child_id` (i.e. linking parent → child
@@ -118,8 +118,11 @@ fn link_child_inner(
             .map_err(|e| format!("Could not link media: {e}"))?;
         }
         None => {
-            let prefix = if kind == "structure" { "struct" } else { "coll" };
-            let edge_id = format!("{prefix}:{parent_id}:{child_id}");
+            let edge_id = if kind == "structure" {
+                format!("struct:{parent_id}:{child_id}")
+            } else {
+                collection_edge_id(parent_id, child_id)
+            };
             conn.execute(
                 "INSERT INTO edges (id, parent_id, child_id, kind, position, chrono_position, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

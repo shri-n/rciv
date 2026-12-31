@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::library::library;
-use super::{new_id, now_ms};
+use super::{list_item_id, new_id, now_ms};
 use crate::models::{LibraryFilter, ListDetail, ListSummary};
 
 fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ListSummary> {
@@ -112,7 +112,7 @@ pub fn list_detail(conn: &Connection, list_id: &str) -> Result<ListDetail, Strin
     let mut stmt = conn
         .prepare(
             "SELECT media_id FROM list_items WHERE list_id = ?1 AND deleted_at IS NULL
-             ORDER BY COALESCE(position, 9223372036854775807), rowid ASC",
+             ORDER BY COALESCE(position, 9223372036854775807), id ASC",
         )
         .map_err(|e| e.to_string())?;
     let order: Vec<String> = stmt
@@ -183,7 +183,7 @@ pub fn add_to_list(conn: &Connection, list_id: &str, media_id: &str) -> Result<(
                 .unwrap_or(1);
             conn.execute(
                 "INSERT INTO list_items (id, list_id, media_id, position, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![new_id(), list_id, media_id, position, now],
+                params![list_item_id(list_id, media_id), list_id, media_id, position, now],
             )
             .map_err(|e| format!("Could not add to list: {e}"))?;
         }

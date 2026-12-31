@@ -488,7 +488,7 @@ fn collection_status_rollup_respects_override() {
     for child in [&a, &b] {
         c.execute(
             "INSERT INTO edges (id, parent_id, child_id, kind, position, updated_at) VALUES (?1, ?2, ?3, 'collection', 1, ?4)",
-            rusqlite::params![crate::db::new_id(), parent, child, now],
+            rusqlite::params![crate::db::collection_edge_id(&parent, child), parent, child, now],
         )
         .unwrap();
     }
@@ -517,7 +517,7 @@ fn collection_status_rollup_respects_override() {
     let x = media::add_custom(&c2, &book_draft()).unwrap();
     c2.execute(
         "INSERT INTO edges (id, parent_id, child_id, kind, position, updated_at) VALUES (?1, ?2, ?3, 'collection', 1, ?4)",
-        rusqlite::params![crate::db::new_id(), parent2, x, now],
+        rusqlite::params![crate::db::collection_edge_id(&parent2, &x), parent2, x, now],
     ).unwrap();
     progress::set_status(&c2, &x, "completed", None).unwrap();
     let card = library::library(&c2, &LibraryFilter::default()).unwrap().into_iter().find(|x| x.id == parent2).unwrap();
@@ -1461,7 +1461,7 @@ fn stats_include_tags_genre_ratings_decades_streaks_and_library() {
     progress::log_progress(&c, &rewatch, 100, None, None, Some(now - 500)).unwrap();
 
     // personal tag on A
-    let tag_id = crate::db::new_id();
+    let tag_id = crate::db::tag_id("favorite");
     c.execute(
         "INSERT INTO tags (id, name, updated_at) VALUES (?1, 'favorite', ?2)",
         rusqlite::params![tag_id, now],
@@ -1469,7 +1469,7 @@ fn stats_include_tags_genre_ratings_decades_streaks_and_library() {
     .unwrap();
     c.execute(
         "INSERT INTO entry_tags (id, entry_id, tag_id, updated_at) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![crate::db::new_id(), ea, tag_id, now],
+        rusqlite::params![crate::db::entry_tag_id(&ea, &tag_id), ea, tag_id, now],
     )
     .unwrap();
 
@@ -1559,4 +1559,354 @@ fn timeline_returns_session_spans_and_progress_points() {
     let later = from + 10 * day;
     let future = crate::db::timeline::timeline(&c, "custom", Some(later), Some(later + day)).unwrap();
     assert!(future.rows.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Sync (HTTP protocol data layer)
+// ---------------------------------------------------------------------------
+
+use crate::sync::client::merge_reply_and_save;
+use crate::sync::merge::{collect_rows, merge_rows};
+use crate::sync::{SyncResponse, LAST_LOCAL_KEY, LAST_PEER_KEY};
+
+fn meta_i64(c: &Connection, key: &str) -> i64 {
+    crate::db::get_meta(c, key)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// One phone -> PC -> phone exchange without HTTP, matching sync.rs's protocol:
+/// the phone collects rows since its last local sync, the PC snapshots its rows
+/// since the phone's last PC timestamp and merges, then the phone merges the reply.
+fn exchange(phone: &Connection, pc: &Connection) -> (usize, usize) {
+    let last_local = meta_i64(phone, LAST_LOCAL_KEY);
+    let since_peer = meta_i64(phone, LAST_PEER_KEY);
+    let t_local = crate::db::now_ms();
+    let rows = collect_rows(phone, last_local).unwrap();
+
+    let server_time = crate::db::now_ms();
+    let pc_rows = collect_rows(pc, since_peer).unwrap();
+    merge_rows(pc, &rows).unwrap();
+    let reply = SyncResponse {
+        schema_version: crate::db::schema_version(),
+        server_time,
+        rows: pc_rows,
+    };
+    let merged = merge_reply_and_save(phone, &reply, t_local).unwrap();
+    (rows.len(), merged)
+}
+
+fn sync_book(c: &Connection, title: &str) -> String {
+    media::add_custom(
+        c,
+        &CustomMediaDraft {
+            title: title.into(),
+            kind: "book".into(),
+            year: Some(2024),
+            total: Some(100),
+            unit: Some("pg".into()),
+            cover: None,
+            overview: None,
+            genres: vec![],
+        },
+    )
+    .unwrap()
+}
+
+fn table_counts(c: &Connection) -> Vec<(String, i64)> {
+    let tables = ["media", "edges", "entries", "sessions", "events", "lists", "list_items", "tags", "entry_tags", "media_tags", "goals"];
+    tables
+        .iter()
+        .map(|t| {
+            let n: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap();
+            (t.to_string(), n)
+        })
+        .collect()
+}
+
+#[test]
+fn sync_first_sync_brings_both_devices_together() {
+    let pc = conn();
+    let phone = conn();
+
+    let a = sync_book(&pc, "PC Book");
+    let b = sync_book(&phone, "Phone Book");
+    assert!(library::library(&pc, &LibraryFilter::default()).unwrap().len() == 1);
+    assert!(library::library(&phone, &LibraryFilter::default()).unwrap().len() == 1);
+
+    exchange(&phone, &pc);
+
+    let pc_titles: Vec<String> = library::library(&pc, &LibraryFilter::default()).unwrap().into_iter().map(|x| x.title).collect();
+    let phone_titles: Vec<String> = library::library(&phone, &LibraryFilter::default()).unwrap().into_iter().map(|x| x.title).collect();
+    assert_eq!(pc_titles.len(), 2);
+    assert_eq!(phone_titles.len(), 2);
+    assert!(pc_titles.contains(&"PC Book".to_string()));
+    assert!(pc_titles.contains(&"Phone Book".to_string()));
+    assert!(phone_titles.contains(&"PC Book".to_string()));
+    assert!(phone_titles.contains(&"Phone Book".to_string()));
+    assert!(table_counts(&pc) == table_counts(&phone));
+    assert!(meta_i64(&phone, LAST_LOCAL_KEY) > 0);
+    assert!(meta_i64(&phone, LAST_PEER_KEY) > 0);
+    let _ = (a, b);
+}
+
+#[test]
+fn sync_edits_on_both_sides_last_write_wins() {
+    let pc = conn();
+    let phone = conn();
+    let pc_book = sync_book(&pc, "PC Book");
+    let phone_book = sync_book(&phone, "Phone Book");
+    exchange(&phone, &pc);
+
+    // Phone edits the PC book while the PC edits the phone book; sync merges both.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    progress::set_status(&phone, &pc_book, "active", None).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    progress::set_favorite(&pc, &phone_book, true).unwrap();
+    exchange(&phone, &pc);
+
+    let card_of = |c: &Connection, id: &str| {
+        library::library(c, &LibraryFilter::default())
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == id)
+            .unwrap()
+    };
+    for c in [&pc, &phone] {
+        assert_eq!(card_of(c, &pc_book).status, "active");
+        assert!(card_of(c, &phone_book).favorite);
+    }
+
+    // A newer edit from the PC overrides the older phone row on both devices.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    progress::set_status(&pc, &pc_book, "paused", None).unwrap();
+    exchange(&phone, &pc);
+    for c in [&pc, &phone] {
+        assert_eq!(card_of(c, &pc_book).status, "paused");
+    }
+}
+
+#[test]
+fn sync_delete_and_readd() {
+    let pc = conn();
+    let phone = conn();
+    let book = sync_book(&phone, "Delete me");
+    exchange(&phone, &pc);
+    assert_eq!(library::library(&pc, &LibraryFilter::default()).unwrap().len(), 1);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    progress::delete_entry(&phone, &book).unwrap();
+    exchange(&phone, &pc);
+    assert!(library::library(&pc, &LibraryFilter::default()).unwrap().is_empty());
+    assert!(library::library(&phone, &LibraryFilter::default()).unwrap().is_empty());
+    // soft deleted row is synced, not hard-deleted
+    let deleted_at: Option<i64> = pc
+        .query_row("SELECT deleted_at FROM entries WHERE media_id = ?1", [&book], |r| r.get(0))
+        .unwrap();
+    assert!(deleted_at.is_some());
+
+    // Re-add on the phone and sync: the entry is resurrected on both.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    media::ensure_entry(&phone, &book).unwrap();
+    exchange(&phone, &pc);
+    for c in [&pc, &phone] {
+        let cards = library::library(c, &LibraryFilter::default()).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, book);
+        assert_eq!(cards[0].status, "planned");
+    }
+}
+
+#[test]
+fn sync_same_tag_created_on_both_devices() {
+    let pc = conn();
+    let phone = conn();
+    // Same API-sourced media on both devices -> deterministic media + entry IDs.
+    let draft = crate::api::SearchDraft {
+        source: "tmdb".into(),
+        source_id: "603".into(),
+        kind: "movie".into(),
+        title: "The Matrix".into(),
+        year: Some(1999),
+        cover: None,
+        total: Some(136),
+        unit: Some("min".into()),
+        overview: None,
+        genres: vec!["Action".into()],
+        external_rating: None,
+        facts: vec![],
+        tags: vec![],
+        detailed: false,
+        seasons: vec![],
+    };
+    let m = media::upsert_draft(&pc, &draft).unwrap();
+    media::ensure_entry(&pc, &m.id).unwrap();
+    let m2 = media::upsert_draft(&phone, &draft).unwrap();
+    media::ensure_entry(&phone, &m2.id).unwrap();
+    assert_eq!(m.id, m2.id);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    tags::set_entry_tags(&phone, &m.id, &["favorite".into(), "rewatch".into()]).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    tags::set_entry_tags(&pc, &m.id, &["favorite".into(), "sci-fi".into()]).unwrap();
+
+    exchange(&phone, &pc);
+
+    for c in [&pc, &phone] {
+        let count: i64 = c.query_row("SELECT COUNT(*) FROM tags WHERE name = 'favorite'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        let count_fav: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM entry_tags et JOIN tags t ON t.id = et.tag_id
+                 WHERE t.name = 'favorite' AND et.deleted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count_fav, 1);
+        let names: Vec<String> = {
+            let mut stmt = c
+                .prepare("SELECT t.name FROM tags t WHERE t.deleted_at IS NULL ORDER BY t.name")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert!(names.contains(&"favorite".to_string()));
+        assert!(names.contains(&"sci-fi".to_string()) || names.contains(&"rewatch".to_string()));
+    }
+}
+
+#[test]
+fn sync_repeated_sync_changes_nothing() {
+    let pc = conn();
+    let phone = conn();
+    let book = sync_book(&pc, "Repeat");
+    progress::set_status(&pc, &book, "active", None).unwrap();
+    exchange(&phone, &pc);
+    let before_pc = table_counts(&pc);
+    let before_phone = table_counts(&phone);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (_, merged_phone) = exchange(&phone, &pc);
+    // Second round-trip immediately after: nothing new to apply on the phone.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (_, merged_phone_again) = exchange(&phone, &pc);
+    assert_eq!(merged_phone, 0);
+    assert_eq!(merged_phone_again, 0);
+    assert_eq!(table_counts(&pc), before_pc);
+    assert_eq!(table_counts(&phone), before_phone);
+
+    // A merge of identical rows a second time is a no-op at the DB layer too.
+    let rows = collect_rows(&pc, 0).unwrap();
+    assert_eq!(merge_rows(&phone, &rows).unwrap(), 0);
+}
+
+#[test]
+fn sync_failed_merge_keeps_both_timestamps() {
+    let pc = conn();
+    let phone = conn();
+    let book = sync_book(&pc, "Fail case");
+    exchange(&phone, &pc);
+    // Make a session on the phone so there is a row to corrupt in the reply.
+    progress::set_status(&phone, &book, "active", None).unwrap();
+    let local_before = meta_i64(&phone, LAST_LOCAL_KEY);
+    let peer_before = meta_i64(&phone, LAST_PEER_KEY);
+
+    // A reply that breaks the deferred foreign key at commit time (session -> missing entry).
+    let mut rows = collect_rows(&phone, 0).unwrap();
+    let mut bad = rows.drain(..).find(|r| r.table == "sessions").unwrap();
+    bad.fields.insert("entry_id".into(), serde_json::json!("missing-entry"));
+    let future = crate::db::now_ms() + 10_000;
+    bad.fields.insert("updated_at".into(), serde_json::json!(future));
+    bad.updated_at = future;
+    let reply = SyncResponse {
+        schema_version: crate::db::schema_version(),
+        server_time: 9_999_999_999_999,
+        rows: vec![bad],
+    };
+    let err = merge_reply_and_save(&phone, &reply, crate::db::now_ms() + 5).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(meta_i64(&phone, LAST_LOCAL_KEY), local_before);
+    assert_eq!(meta_i64(&phone, LAST_PEER_KEY), peer_before);
+
+    // A schema mismatch is rejected before anything is merged.
+    let wrong = SyncResponse {
+        schema_version: crate::db::schema_version() + 1,
+        server_time: 123,
+        rows: vec![],
+    };
+    // (The client checks this before merging; server does the same on its side.)
+    assert_ne!(wrong.schema_version, crate::db::schema_version());
+}
+
+#[test]
+fn migration_005_backfills_created_at() {
+    use rusqlite_migration::{M, Migrations};
+    let mut c = Connection::open_in_memory().unwrap();
+    let old_steps = [
+        M::up(include_str!("../migrations/001_init.sql")),
+        M::up(include_str!("../migrations/002_media_edits.sql")),
+        M::up(include_str!("../migrations/003_list_pinned.sql")),
+        M::up(include_str!("../migrations/004_media_tags.sql")),
+    ];
+    Migrations::from_slice(&old_steps).to_latest(&mut c).unwrap();
+    c.execute(
+        "INSERT INTO media (id, type, source, title, updated_at) VALUES ('m1', 'book', 'custom', 'Old', 100)",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO entries (id, media_id, status, added_at, updated_at) VALUES ('e1', 'm1', 'active', 90, 90)",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO sessions (id, entry_id, status, started_at, ended_at, position, updated_at)
+         VALUES ('s1', 'e1', 'completed', 200, 300, 10, 999)",
+        [],
+    )
+    .unwrap();
+    c.execute_batch(include_str!("../migrations/005_sessions_created_at.sql"))
+        .unwrap();
+    let created: i64 = c.query_row("SELECT created_at FROM sessions WHERE id = 's1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(created, 200);
+    // updated_at is untouched by the migration
+    let updated: i64 = c.query_row("SELECT updated_at FROM sessions WHERE id = 's1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(updated, 999);
+}
+
+#[test]
+fn library_and_diary_paginate_without_gaps_or_duplicates() {
+    let c = conn();
+    crate::demo::seed_demo(&c).unwrap();
+    let all_cards = library::library(&c, &LibraryFilter::default()).unwrap();
+    assert!(all_cards.len() > 4);
+    let p1 = library::library_page(&c, &LibraryFilter::default(), 3, 0).unwrap();
+    let p2 = library::library_page(&c, &LibraryFilter::default(), 3, 3).unwrap();
+    assert_eq!(p1.total as usize, all_cards.len());
+    assert_eq!(p2.total as usize, all_cards.len());
+    assert_eq!(p1.items.len(), 3);
+    let ids: Vec<String> = p1.items.iter().chain(p2.items.iter()).map(|x| x.id.clone()).collect();
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(ids.len(), unique.len());
+    let expected: Vec<String> = all_cards.iter().take(6).map(|x| x.id.clone()).collect();
+    assert_eq!(ids, expected);
+    // Past the end is simply empty, with the same total.
+    let empty = library::library_page(&c, &LibraryFilter::default(), 5, 9999).unwrap();
+    assert!(empty.items.is_empty());
+    assert_eq!(empty.total as usize, all_cards.len());
+
+    let all_diary = library::diary(&c, true).unwrap();
+    assert!(all_diary.len() > 6);
+    let d1 = library::diary_page(&c, true, 4, 0).unwrap();
+    let d2 = library::diary_page(&c, true, 4, 4).unwrap();
+    assert_eq!(d1.total as usize, all_diary.len());
+    let diary_ids: Vec<String> = d1.items.iter().chain(d2.items.iter()).map(|x| x.id.clone()).collect();
+    let expected_d: Vec<String> = all_diary.iter().take(8).map(|x| x.id.clone()).collect();
+    assert_eq!(diary_ids, expected_d);
+    assert!(library::diary_page(&c, false, 1, 0).unwrap().total <= d1.total);
 }

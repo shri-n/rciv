@@ -5,6 +5,8 @@
   import Icon from "./components/Icon.svelte";
   import { trackRoute } from "$lib/nav.svelte";
   import { THEMES, setTheme, themeState } from "$lib/theme.svelte";
+  import { syncStore, startSyncEvents, refreshSyncInfo } from "$lib/sync.svelte";
+  import { fmtDate } from "$lib/format";
 
   let searchText = $state("");
   let searchKind = $state("all");
@@ -93,6 +95,22 @@
     void path;
     if (mainEl) mainEl.scrollTop = 0;
   });
+
+  $effect(() => {
+    void refreshSyncInfo();
+    return startSyncEvents();
+  });
+
+  const syncSummary = $derived.by(() => {
+    const info = syncStore.info;
+    if (!info) return "Local library";
+    if (info.role === "desktop") {
+      const host = info.ip ? `${info.ip}:${info.port}` : `port ${info.port}`;
+      return `Sync server · ${host}`;
+    }
+    const last = info.lastLocalAt;
+    return last ? `Last sync ${fmtDate(last)}` : "Not synced with PC yet";
+  });
 </script>
 
 <div class="app-shell">
@@ -141,7 +159,7 @@
         <span class="dot"></span>
         <span>Stored locally</span>
       </div>
-      <div class="foot-sub">No sync configured yet</div>
+      <div class="foot-sub">{syncSummary}</div>
     </div>
   </aside>
 
@@ -190,7 +208,9 @@
 
     <main class="main-scroll" bind:this={mainEl}>
       <div class="main-inner">
-        <Router {routes} />
+        {#key syncStore.version}
+          <Router {routes} />
+        {/key}
       </div>
     </main>
 

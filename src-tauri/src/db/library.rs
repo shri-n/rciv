@@ -8,7 +8,7 @@ use super::progress::{
     build_progress_info, compute_progress, derive_collection_rollups, latest_session, session_info,
     all_sessions, SessionRow,
 };
-use crate::models::{
+use crate::models::{LibraryPage, DiaryPage, 
     Card, ChildItem, ContinueItem, Detail, DiaryItem, EntryInfo, EventInfo, HomeView, LibraryFilter,
     MediaInfo, MediaTag, RecentFinish, ReviewInfo,
 };
@@ -39,8 +39,8 @@ fn load_all_sessions_by_entry(conn: &Connection) -> Result<HashMap<String, (Sess
     let mut stmt = conn
         .prepare(
             "SELECT entry_id, id, status, started_at, ended_at, position, position_season,
-                    rating, review, spoiler, reviewed_at
-             FROM sessions WHERE deleted_at IS NULL ORDER BY rowid ASC",
+                    rating, review, spoiler, reviewed_at, created_at
+             FROM sessions WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC",
         )
         .map_err(|e| e.to_string())?;
     let mut map: HashMap<String, (SessionRow, i64)> = HashMap::new();
@@ -59,6 +59,7 @@ fn load_all_sessions_by_entry(conn: &Connection) -> Result<HashMap<String, (Sess
                 review: r.get(8)?,
                 spoiler: r.get::<_, i64>(9)? != 0,
                 reviewed_at: r.get(10)?,
+                created_at: r.get(11)?,
             };
             Ok((entry_id, s))
         })
@@ -192,6 +193,21 @@ fn snapshot_cards(conn: &Connection) -> Result<Vec<CardSnapshot>, String> {
         out.push(CardSnapshot { card, calc });
     }
     Ok(out)
+}
+
+/// Page through the filtered/sorted library. `limit <= 0` uses the default, clamped to 500.
+pub fn library_page(
+    conn: &Connection,
+    f: &LibraryFilter,
+    limit: i64,
+    offset: i64,
+) -> Result<LibraryPage, String> {
+    let all = library(conn, f)?;
+    let total = all.len() as i64;
+    let limit = if limit <= 0 { 60 } else { limit.min(500) } as usize;
+    let offset = offset.max(0) as usize;
+    let items = all.into_iter().skip(offset).take(limit).collect();
+    Ok(LibraryPage { items, total })
 }
 
 pub fn library(conn: &Connection, f: &LibraryFilter) -> Result<Vec<Card>, String> {
@@ -363,7 +379,7 @@ pub fn home(conn: &Connection) -> Result<HomeView, String> {
                  JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
                  JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
                  WHERE s.deleted_at IS NULL AND s.ended_at IS NOT NULL
-                 ORDER BY s.ended_at DESC, s.rowid DESC",
+                 ORDER BY s.ended_at DESC, s.created_at DESC, s.id DESC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -526,9 +542,9 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
                      WHERE ev.deleted_at IS NULL
                        AND (e.id = ?2 OR e.media_id IN (SELECT id FROM descendants))
                      ORDER BY date(ev.at / 1000, 'unixepoch', 'localtime') ASC,
-                              s.rowid ASC,
+                              s.created_at ASC, s.id ASC,
                               CASE WHEN ev.type = 'started' THEN 0 ELSE 1 END ASC,
-                              ev.at ASC, ev.rowid ASC",
+                              ev.at ASC, ev.updated_at ASC, ev.id ASC",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -556,9 +572,9 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
                      FROM events ev JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
                      WHERE s.entry_id = ?1 AND ev.deleted_at IS NULL
                      ORDER BY date(ev.at / 1000, 'unixepoch', 'localtime') ASC,
-                              s.rowid ASC,
+                              s.created_at ASC, s.id ASC,
                               CASE WHEN ev.type = 'started' THEN 0 ELSE 1 END ASC,
-                              ev.at ASC, ev.rowid ASC",
+                              ev.at ASC, ev.updated_at ASC, ev.id ASC",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -736,6 +752,72 @@ fn cards_for_ids(
         .collect())
 }
 
+/// Page through diary entries (newest first). `limit <= 0` returns everything.
+pub fn diary_page(
+    conn: &Connection,
+    include_progress: bool,
+    limit: i64,
+    offset: i64,
+) -> Result<DiaryPage, String> {
+    let filter = if include_progress {
+        "ev.type IN ('finished','progress','note','started','paused','resumed','dropped')"
+    } else {
+        "ev.type IN ('finished')"
+    };
+    let from = "FROM events ev
+         JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
+         JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
+         JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
+         WHERE ev.deleted_at IS NULL";
+    let count_sql = format!("SELECT COUNT(*) {from} AND {filter}");
+    let total: i64 = conn
+        .query_row(&count_sql, [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let limit = if limit <= 0 { -1 } else { limit.min(500) };
+    let offset = offset.max(0);
+    let sql = format!(
+        "SELECT ev.id, m.id, ev.session_id, m.title, m.type, m.year, m.cover, s.rating, s.review, s.spoiler,
+                ev.type, ev.at, ev.note, ev.value, ev.season, COALESCE(ev.unit, m.unit),
+                (SELECT COUNT(*) FROM sessions s2 WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND (s2.created_at, s2.id) <= (s.created_at, s.id)),
+                m.data
+         {from} AND {filter}
+         ORDER BY ev.at DESC, ev.updated_at DESC, ev.id DESC
+         LIMIT ?1 OFFSET ?2"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![limit, offset], |r| {
+            let data: Option<String> = r.get(17)?;
+            let data: super::media::MediaData = data
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let _ = data;
+            Ok(DiaryItem {
+                id: r.get(0)?,
+                media_id: r.get(1)?,
+                session_id: r.get(2)?,
+                title: r.get(3)?,
+                kind: r.get(4)?,
+                year: r.get(5)?,
+                cover: r.get(6)?,
+                rating: r.get(7)?,
+                review: r.get(8)?,
+                spoiler: r.get::<_, i64>(9)? != 0,
+                event_type: r.get(10)?,
+                at: r.get(11)?,
+                note: r.get(12)?,
+                value: r.get(13)?,
+                season: r.get(14)?,
+                unit: r.get(15)?,
+                rewatch: r.get::<_, i64>(16)? > 1,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let items = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    Ok(DiaryPage { items, total })
+}
+
 pub fn diary(conn: &Connection, include_progress: bool) -> Result<Vec<DiaryItem>, String> {
     let filter = if include_progress {
         "ev.type IN ('finished','progress','note','started','paused','resumed','dropped')"
@@ -745,14 +827,14 @@ pub fn diary(conn: &Connection, include_progress: bool) -> Result<Vec<DiaryItem>
     let sql = format!(
         "SELECT ev.id, m.id, ev.session_id, m.title, m.type, m.year, m.cover, s.rating, s.review, s.spoiler,
                 ev.type, ev.at, ev.note, ev.value, ev.season, COALESCE(ev.unit, m.unit),
-                (SELECT COUNT(*) FROM sessions s2 WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND s2.rowid <= s.rowid),
+                (SELECT COUNT(*) FROM sessions s2 WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND (s2.created_at, s2.id) <= (s.created_at, s.id)),
                 m.data
          FROM events ev
          JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
          JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
          JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
          WHERE ev.deleted_at IS NULL AND {filter}
-         ORDER BY ev.at DESC, ev.rowid DESC"
+         ORDER BY ev.at DESC, ev.updated_at DESC, ev.id DESC"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt

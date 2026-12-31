@@ -32,6 +32,17 @@ pub fn library(db: State<'_, Db>, f: LibraryFilter) -> Result<Vec<Card>, String>
 
 #[tauri::command]
 #[specta::specta]
+pub fn library_page(
+    db: State<'_, Db>,
+    f: LibraryFilter,
+    limit: i64,
+    offset: i64,
+) -> Result<LibraryPage, String> {
+    with_conn(&db, |c| libq::library_page(c, &f, limit, offset))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn search(db: State<'_, Db>, q: String, kind: String) -> Result<Vec<SearchHit>, String> {
     let q = q.trim().to_string();
     if q.is_empty() {
@@ -202,6 +213,17 @@ pub fn delete_entry(db: State<'_, Db>, media_id: String) -> Result<(), String> {
 #[specta::specta]
 pub fn diary(db: State<'_, Db>, include_progress: bool) -> Result<Vec<DiaryItem>, String> {
     with_conn(&db, |c| libq::diary(c, include_progress))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn diary_page(
+    db: State<'_, Db>,
+    include_progress: bool,
+    limit: i64,
+    offset: i64,
+) -> Result<DiaryPage, String> {
+    with_conn(&db, |c| libq::diary_page(c, include_progress, limit, offset))
 }
 
 #[tauri::command]
@@ -413,4 +435,126 @@ pub fn export_json(db: State<'_, Db>) -> Result<String, String> {
 pub fn export_json_file(app: tauri::AppHandle, db: State<'_, Db>) -> Result<String, String> {
     let json = with_conn(&db, |c| do_export(c))?;
     crate::export_file::save_backup(&app, &json)
+}
+
+// ---------------------------------------------------------------------------
+// Sync (HTTP over the local network)
+// ---------------------------------------------------------------------------
+
+fn meta_i64(db: &State<'_, Db>, key: &str) -> Option<i64> {
+    with_conn(db, |c| Ok(crate::db::get_meta(c, key)))
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn sync_info(db: State<'_, Db>) -> Result<SyncInfo, String> {
+    let is_phone = cfg!(target_os = "android");
+    let token = if is_phone {
+        None
+    } else {
+        match keys::get_key(crate::sync::TOKEN_KEY) {
+            Some(t) => Some(t),
+            None => {
+                let t = crate::sync::generate_token();
+                let _ = keys::set_key(crate::sync::TOKEN_KEY, &t);
+                Some(t)
+            }
+        }
+    };
+    let port = with_conn(&db, |c| Ok(crate::db::get_meta(c, crate::sync::PEER_PORT_KEY)))?
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .unwrap_or(crate::sync::DEFAULT_PORT);
+    let peer_host = with_conn(&db, |c| Ok(crate::db::get_meta(c, crate::sync::PEER_HOST_KEY)))?
+        .filter(|h| !h.trim().is_empty());
+    let peer_port = with_conn(&db, |c| Ok(crate::db::get_meta(c, crate::sync::PEER_PORT_KEY)))?
+        .and_then(|p| p.trim().parse::<u16>().ok());
+    let last_device = with_conn(&db, |c| {
+        let id = crate::db::get_meta(c, crate::sync::LAST_PEER_ID_KEY).unwrap_or_default();
+        let name = crate::db::get_meta(c, crate::sync::LAST_PEER_NAME_KEY).unwrap_or_default();
+        let seen = crate::db::get_meta(c, crate::sync::LAST_PEER_SEEN_KEY)
+            .and_then(|v| v.parse::<i64>().ok());
+        if name.is_empty() && id.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(SyncDeviceInfo {
+                device_id: id,
+                name: if name.is_empty() { "Phone".into() } else { name },
+                last_seen_at: seen.unwrap_or(0),
+            }))
+        }
+    })?;
+    Ok(SyncInfo {
+        role: if is_phone { "android" } else { "desktop" }.into(),
+        schema_version: crate::db::schema_version(),
+        ip: if is_phone { None } else { crate::sync::local_ip() },
+        port,
+        token,
+        peer_host,
+        peer_port,
+        peer_configured: keys::get_key(crate::sync::TOKEN_KEY).is_some(),
+        last_local_at: meta_i64(&db, crate::sync::LAST_LOCAL_KEY),
+        last_peer_at: meta_i64(&db, crate::sync::LAST_PEER_KEY),
+        last_device,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn sync_regenerate_token() -> Result<String, String> {
+    let token = crate::sync::generate_token();
+    keys::set_key(crate::sync::TOKEN_KEY, &token)?;
+    Ok(token)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn sync_set_peer(db: State<'_, Db>, host: String, port: u16, token: String) -> Result<(), String> {
+    let (host, port) = crate::sync::parse_peer_address(&host, port)?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Paste the pairing token shown on the PC.".into());
+    }
+    keys::set_key(crate::sync::TOKEN_KEY, token)?;
+    with_conn(&db, |c| {
+        crate::db::set_meta(c, crate::sync::PEER_HOST_KEY, &host).map_err(|e| e.to_string())?;
+        crate::db::set_meta(c, crate::sync::PEER_PORT_KEY, &port.to_string()).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn sync_clear_peer(db: State<'_, Db>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    keys::delete_key(crate::sync::TOKEN_KEY)?;
+    with_conn(&db, |c| {
+        crate::db::set_meta(c, crate::sync::PEER_HOST_KEY, "").map_err(|e| e.to_string())?;
+        crate::db::set_meta(c, crate::sync::PEER_PORT_KEY, "").map_err(|e| e.to_string())?;
+        crate::db::set_meta(c, crate::sync::LAST_LOCAL_KEY, "0").map_err(|e| e.to_string())?;
+        crate::db::set_meta(c, crate::sync::LAST_PEER_KEY, "0").map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_now(app: tauri::AppHandle, db: State<'_, Db>) -> Result<SyncOutcome, String> {
+    let outcome = crate::sync::client::sync_once(db.inner()).await?;
+    if outcome.merged > 0 {
+        use tauri_specta::Event;
+        let _ = SyncMerged {
+            merged: outcome.merged as i64,
+            at: crate::db::now_ms(),
+        }
+        .emit(&app);
+    }
+    Ok(SyncOutcome {
+        sent: outcome.sent as i64,
+        merged: outcome.merged as i64,
+        last_local_at: outcome.last_local_at,
+        last_peer_at: outcome.last_peer_at,
+    })
 }

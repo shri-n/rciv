@@ -4,7 +4,7 @@
 use rusqlite::{params, Connection};
 
 use crate::db::media::{data_json, sync_media_tags};
-use crate::db::{new_id, now_ms};
+use crate::db::{entry_id, list_item_id, new_id, now_ms};
 
 const DAY: i64 = 86_400_000;
 
@@ -51,7 +51,7 @@ fn insert_media(
 }
 
 fn insert_entry(conn: &Connection, media_id: &str, status: &str, favorite: bool, added_at: i64) -> Result<String, String> {
-    let id = new_id();
+    let id = entry_id(media_id);
     conn.execute(
         "INSERT INTO entries (id, media_id, status, status_override, favorite, added_at, updated_at)
          VALUES (?1, ?2, ?3, 1, ?4, ?5, ?5)",
@@ -74,9 +74,10 @@ fn insert_session(
     reviewed_at: Option<i64>,
 ) -> Result<String, String> {
     let id = new_id();
+    let created_at = ended_at.or(started_at).unwrap_or_else(now_ms);
     conn.execute(
-        "INSERT INTO sessions (id, entry_id, status, started_at, ended_at, position, position_season, rating, review, spoiler, reviewed_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11)",
+        "INSERT INTO sessions (id, entry_id, status, started_at, ended_at, position, position_season, rating, review, spoiler, reviewed_at, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?11)",
         params![
             id,
             entry_id,
@@ -88,7 +89,7 @@ fn insert_session(
             rating,
             review,
             reviewed_at,
-            ended_at.or(started_at).unwrap_or_else(now_ms)
+            created_at
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -257,7 +258,7 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     for (i, media) in ["tmdb:movie:693134", "googlebooks:book:demo-piranesi", "anilist:anime:127230"].iter().enumerate() {
         conn.execute(
             "INSERT INTO list_items (id, list_id, media_id, position, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![new_id(), list_id, media, i as i64 + 1, now],
+            params![list_item_id(&list_id, media), list_id, media, i as i64 + 1, now],
         ).map_err(|e| e.to_string())?;
     }
     let list2 = new_id();
@@ -267,7 +268,7 @@ pub fn seed_demo(conn: &Connection) -> Result<(), String> {
     ).map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO list_items (id, list_id, media_id, position, updated_at) VALUES (?1, ?2, 'tmdb:movie:329865', 1, ?3)",
-        params![new_id(), list2, now],
+        params![list_item_id(&list2, "tmdb:movie:329865"), list2, now],
     ).map_err(|e| e.to_string())?;
 
     // goals for the current year

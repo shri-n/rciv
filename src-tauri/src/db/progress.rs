@@ -19,10 +19,12 @@ pub struct SessionRow {
     pub review: Option<String>,
     pub spoiler: bool,
     pub reviewed_at: Option<i64>,
+    #[allow(dead_code)]
+    pub created_at: i64,
 }
 
 pub const SESSION_COLS: &str =
-    "id, entry_id, status, started_at, ended_at, position, position_season, rating, review, spoiler, reviewed_at";
+    "id, entry_id, status, started_at, ended_at, position, position_season, rating, review, spoiler, reviewed_at, created_at";
 
 impl SessionRow {
     pub fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
@@ -38,6 +40,7 @@ impl SessionRow {
             review: r.get(8)?,
             spoiler: r.get::<_, i64>(9)? != 0,
             reviewed_at: r.get(10)?,
+            created_at: r.get(11)?,
         })
     }
 }
@@ -45,7 +48,7 @@ impl SessionRow {
 pub fn latest_session(conn: &Connection, entry_id: &str) -> Result<Option<SessionRow>, String> {
     conn.query_row(
         &format!(
-            "SELECT {SESSION_COLS} FROM sessions WHERE entry_id = ?1 AND deleted_at IS NULL ORDER BY rowid DESC LIMIT 1"
+            "SELECT {SESSION_COLS} FROM sessions WHERE entry_id = ?1 AND deleted_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1"
         ),
         [entry_id],
         SessionRow::from_row,
@@ -57,7 +60,7 @@ pub fn latest_session(conn: &Connection, entry_id: &str) -> Result<Option<Sessio
 pub fn all_sessions(conn: &Connection, entry_id: &str) -> Result<Vec<SessionRow>, String> {
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT {SESSION_COLS} FROM sessions WHERE entry_id = ?1 AND deleted_at IS NULL ORDER BY rowid ASC"
+            "SELECT {SESSION_COLS} FROM sessions WHERE entry_id = ?1 AND deleted_at IS NULL ORDER BY created_at ASC, id ASC"
         ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -474,10 +477,11 @@ fn backdate_start_if_needed(
 fn new_session(conn: &Connection, ctx: &EntryCtx, at: i64, with_started_event: bool) -> Result<SessionRow, String> {
     let id = new_id();
     let first_season = ctx.seasons.first().map(|s| s.season);
+    let created = now_ms();
     conn.execute(
-        "INSERT INTO sessions (id, entry_id, status, started_at, ended_at, position, position_season, updated_at)
-         VALUES (?1, ?2, 'active', ?3, NULL, 0, ?4, ?5)",
-        params![id, ctx.entry_id, at, first_season, now_ms()],
+        "INSERT INTO sessions (id, entry_id, status, started_at, ended_at, position, position_season, created_at, updated_at)
+         VALUES (?1, ?2, 'active', ?3, NULL, 0, ?4, ?5, ?5)",
+        params![id, ctx.entry_id, at, first_season, created],
     )
     .map_err(|e| format!("Could not start session: {e}"))?;
     if with_started_event {

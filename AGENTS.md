@@ -81,7 +81,7 @@ npm run build                       # vite production build, clean
 
 ## Deliberately deferred
 
-- **Syncthing / sync** (`sync/export.rs`, `merge.rs`, `watch.rs`, `sync-merged`) per `design.md` —
-  don't start it unless asked. JSON backup export exists meanwhile.
+- Sync is direct HTTP over the LAN (`src-tauri/src/sync/`); deterministic IDs for independently
+  created rows are required for merge safety, and ordering must never depend on SQLite `rowid`.
 - Letterboxd/MAL/AniList/Goodreads imports, tags UI, smart lists, command palette, Android init.
 - Toolchain: Tauri 2.13 needs Rust ≥ 1.92; Node 20+.

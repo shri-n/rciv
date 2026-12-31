@@ -87,11 +87,17 @@ to the real Rust/SQLite backend.
   (`status_override`) wins over the derived status; progress always stays rolled up. Nothing is
   stored on the parent.
 
+- **HTTP device sync (PC ↔ Android over the LAN):** desktop runs an `axum` server (`POST /sync`,
+  default port `47800`, bearer pairing token in the OS keychain) while the app is open; the phone
+  uses the Rust `reqwest` client via **Settings → Device sync**. Rows merge with deterministic
+  UUIDv5 IDs for independently created rows (entries, tags, collection edges, list items, entry/ media
+  tags) and last-write-wins by `updated_at` in one transaction with deferred foreign keys. Every
+  table except local `meta` syncs, including all `media` rows and soft deletes. `sync-merged` tells
+  open screens to reload. Plain HTTP on trusted networks only; keep both devices on automatic time.
+  JSON backup export remains separate (sync is not a backup).
+
 **Not done yet (on purpose)**
 
-- **Syncthing / sync** (`sync/export.rs`, `merge.rs`, `watch.rs`, `sync-merged` event, Syncthing REST
-  nudges, conflict-free JSONL per device). The roadmap in `design.md` is followed; the JSON backup
-  export is implemented meanwhile.
 - Imports from Letterboxd/MAL/AniList/Goodreads, smart lists, command palette, Android init.
   Tables for lists/goals/tags exist and lists + goals + per-title personal tags are wired.
 
@@ -120,9 +126,137 @@ Other commands:
 ```bash
 npm run check        # svelte-check (0 errors/warnings)
 npm run build        # build the frontend (dist/)
-cd src-tauri && cargo test   # backend tests (progress, seasons, lists, stats, rollups, export, demo data)
-npm run tauri build  # release binary + bundles
+cd src-tauri && cargo test   # backend tests (progress, seasons, lists, stats, rollups, export, sync, demo data)
+npm run tauri build  # release binary + bundles (see Release builds below)
 ```
+
+### Release builds
+
+App icons come from `mockups/rciv-mark.svg`. After changing the mark, regenerate the desktop and
+Android icon sets (this writes `src-tauri/icons/` and, when the Android project exists, the launcher
+mipmaps under `src-tauri/gen/android`):
+
+```bash
+npx tauri icon mockups/rciv-mark.svg
+```
+
+**Desktop release binary (no installer bundles):**
+
+```bash
+npm run tauri build -- --no-bundle
+# binary: src-tauri/target/release/rciv
+```
+
+Use `npm run tauri build` instead if you also want Linux `.deb`/AppImage/etc. bundles under
+`src-tauri/target/release/bundle/`.
+
+**Android release APK (arm64, universal APK):**
+
+```bash
+npm run tauri android build -- --target aarch64 --apk
+# APK: src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+```
+
+Release notes for Android: unsigned release APKs are produced by default, so the generated
+`src-tauri/gen/android/app/build.gradle.kts` is configured to sign release builds with the local
+debug keystore (lets `adb install -r` upgrade the debug app in place) and to set
+`usesCleartextTraffic=true` so LAN HTTP sync works in release. That file lives under the gitignored
+`src-tauri/gen/` directory — re-apply those two settings if you regenerate the Android project. For
+store or public distribution, use your own release keystore instead.
+
+**Windows release build (`.exe` + installers):**
+
+Build on a native Windows machine (or a Windows CI runner). Cross-compiling from Linux is not
+supported for Tauri desktop apps because of the WebView2/MSVC toolchain.
+
+Prerequisites:
+- Node 20+ and Rust ≥ 1.92 with the `stable-x86_64-pc-windows-msvc` toolchain
+  (`rustup default stable-msvc`)
+- Visual Studio Build Tools with the **Desktop development with C++** workload
+- WebView2 Runtime (preinstalled on Windows 10/11; the installer can bundle it)
+- Git, and a Developer PowerShell / “x64 Native Tools” prompt if needed
+
+From PowerShell in the repo root:
+
+```powershell
+npm install
+npm run tauri build
+```
+
+Outputs:
+- Bare executable: `src-tauri\target\release\rciv.exe`
+- Installers: `src-tauri\target\release\bundle\nsis\rciv_0.1.0_x64-setup.exe` (NSIS) and
+  `src-tauri\target\release\bundle\msi\rciv_0.1.0_x64_en-US.msi`
+- Use `npm run tauri build -- --no-bundle` if you only want `rciv.exe`.
+
+Notes: the build is unsigned by default, so Windows SmartScreen may warn when running or installing
+it — code-signing with your own certificate removes that. The desktop app's HTTP sync server, OS
+keychain, and SQLite all work on Windows. For automated builds, use a GitHub Actions
+`windows-latest` runner.
+
+### Desktop entry on Linux
+
+Install an application-menu entry that launches the release binary with the rciv icon:
+
+```bash
+# icons in all hicolor sizes (from the generated icon set)
+for pair in "32x32:32x32.png" "64x64:64x64.png" "128x128:128x128.png" "256x256:128x128@2x.png" "512x512:icon.png"; do
+  size=${pair%%:*}; src=${pair#*:}
+  mkdir -p ~/.local/share/icons/hicolor/$size/apps
+  cp "src-tauri/icons/$src" ~/.local/share/icons/hicolor/$size/apps/rciv.png
+done
+gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
+
+cat > ~/.local/share/applications/rciv.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=rciv
+GenericName=Media Tracker
+Comment=Personal, local-first tracker for movies, TV, anime, manga, books and games
+Exec=$PWD/src-tauri/target/release/rciv
+Icon=rciv
+Terminal=false
+Categories=Utility;
+Keywords=movie;tv;anime;manga;book;game;tracker;library;
+StartupNotify=true
+StartupWMClass=rciv
+EOF
+
+update-desktop-database ~/.local/share/applications 2>/dev/null || true
+kbuildsycoca6 --noincremental 2>/dev/null || true   # KDE menu cache refresh
+```
+
+Run these from the repository root so `$PWD` expands to the project path. If the launcher still
+shows a stale icon, log out/in or restart the panel.
+
+### Device sync (PC ↔ phone)
+
+1. Open **Import / Export** (Settings) on the desktop. Under **Device sync** you'll see the PC's LAN
+   address, port (default `47800`) and pairing token.
+2. On the phone, open Settings → Device sync, enter the address, port and token, tap **Save
+   connection**, then **Sync now**.
+3. The first sync copies the whole library; later syncs send/receive only rows changed since the last
+   successful sync. Sync server runs only while the desktop app is open.
+4. Plain HTTP, same local network only. If the phone can't connect, allow the port through the
+   desktop firewall. On Linux with ufw, prefer restricting it to your LAN subnet rather than opening
+   it to every network:
+   ```bash
+   sudo ufw allow from 192.168.0.0/24 to any port 47800 proto tcp
+   ```
+   Use your own subnet if it differs. To remove the rule again when you no longer need sync:
+   ```bash
+   sudo ufw delete allow from 192.168.0.0/24 to any port 47800 proto tcp
+   ```
+   (If you used the broader `sudo ufw allow 47800/tcp`, remove it with
+   `sudo ufw delete allow 47800/tcp`.) Check rules with `sudo ufw status numbered`.
+   Never port-forward this port on your router. Keep both devices on automatic time (conflicts
+   resolve by device clock).
+5. The PC's Device sync section shows the last phone that connected (name and last sync time).
+
+Delete the old `rciv.db` (`~/.local/share/dev.rciv.app/` on Linux) if you used a build from before
+deterministic sync IDs existed.
 
 ### API keys
 
@@ -145,6 +279,7 @@ src-tauri/
   migrations/002_media_edits.sql  media.edited flag for locally corrected metadata
   migrations/003_list_pinned.sql  pinned lists
   migrations/004_media_tags.sql   imported metadata tags (separate from personal tags)
+  migrations/005_sessions_created_at.sql  session ordering independent of rowid
   src/
     lib.rs                     Tauri setup, command registration, bindings export, state
     models.rs                  serde + specta models shared with the UI
@@ -153,6 +288,7 @@ src-tauri/
     db/                        connection/migrations, media cache, library/detail/diary,
                                progress/sessions/events, links (collections/seasons/cycles),
                                stats/goals, lists, JSON export
+    sync/                      HTTP sync protocol, LWW merge engine, desktop axum server, phone client
     commands/mod.rs            thin #[tauri::command] wrappers (one per screen/action)
     tests.rs                   backend tests (cargo test)
     demo.rs                    RCIV_DEMO sample data (debug only)

@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { api, type KeyStatus } from "$lib/api";
+  import { api, type KeyStatus, type SyncInfo } from "$lib/api";
+  import { fmtDate } from "$lib/format";
+  import { syncStore } from "$lib/sync.svelte";
   import { THEMES, setTheme, themeState } from "$lib/theme.svelte";
   import { toast, toastError } from "$lib/toast.svelte";
   import Icon from "$components/Icon.svelte";
@@ -9,6 +11,14 @@
   let values = $state<Record<string, string>>({});
   let saving = $state<string | null>(null);
   let exporting = $state(false);
+
+  let sync = $state<SyncInfo | null>(null);
+  let syncHost = $state("");
+  let syncPort = $state("");
+  let syncToken = $state("");
+  let savingSync = $state(false);
+  let syncing = $state(false);
+  let regenerating = $state(false);
 
   async function loadKeys() {
     try {
@@ -20,9 +30,110 @@
     }
   }
 
+  async function loadSync(keepForm = false) {
+    try {
+      const info = await api.syncInfo();
+      sync = info;
+      if (!keepForm) {
+        syncHost = info.peerHost ?? "";
+        syncPort = String(info.peerPort ?? info.port);
+      }
+    } catch (e) {
+      toastError(e);
+    }
+  }
+
   $effect(() => {
     void loadKeys();
+    void loadSync();
   });
+
+  $effect(() => {
+    // Refresh the PC's "connected phone" / last sync info when the other device syncs.
+    const version = syncStore.version;
+    if (version > 0) void loadSync(true);
+  });
+
+  async function savePeer() {
+    const port = Number.parseInt(syncPort, 10);
+    if (!syncHost.trim()) {
+      toast("Enter the PC's address first.", "error");
+      return;
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      toast("Enter a valid port (1–65535).", "error");
+      return;
+    }
+    if (!syncToken.trim()) {
+      toast("Paste the pairing token shown on the PC.", "error");
+      return;
+    }
+    savingSync = true;
+    try {
+      await api.syncSetPeer(syncHost, port, syncToken);
+      syncToken = "";
+      await loadSync(true);
+      toast("PC connection saved", "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      savingSync = false;
+    }
+  }
+
+  async function runSync() {
+    if (syncing) return;
+    syncing = true;
+    try {
+      const outcome = await api.syncNow();
+      await loadSync(true);
+      toast(`Synced — sent ${outcome.sent}, received ${outcome.merged}`, "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function clearPeer() {
+    savingSync = true;
+    try {
+      await api.syncClearPeer();
+      syncHost = "";
+      syncToken = "";
+      await loadSync();
+      toast("Sync connection removed", "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      savingSync = false;
+    }
+  }
+
+  async function regenerateToken() {
+    if (regenerating) return;
+    regenerating = true;
+    try {
+      await api.syncRegenerateToken();
+      await loadSync(true);
+      toast("Pairing token regenerated — update the phone", "success");
+    } catch (e) {
+      toastError(e);
+    } finally {
+      regenerating = false;
+    }
+  }
+
+  async function copyToken() {
+    if (!sync?.token) return;
+    try {
+      await navigator.clipboard.writeText(sync.token);
+      toast("Pairing token copied", "success");
+    } catch {
+      toast("Could not copy — select the token and copy it manually.", "error");
+    }
+  }
+
 
   async function saveKey(provider: string) {
     const value = (values[provider] ?? "").trim();
@@ -163,6 +274,123 @@
     {/if}
   </section>
 
+
+  <section class="panel section">
+    <div class="sec-head">
+      <div class="sec-icon"><Icon name="refresh" size={19} /></div>
+      <div>
+        <h2>Device sync</h2>
+        <p>Sync your library directly between this PC and your phone over the local network (plain HTTP, trusted networks only).</p>
+      </div>
+    </div>
+
+    {#if !sync}
+      <div class="muted text-sm py-3">Checking sync settings…</div>
+    {:else if sync.role === "desktop"}
+      <div class="sync-grid">
+        <div class="sync-row">
+          <span class="sync-label">This PC's address</span>
+          <span class="mono sync-value">{sync.ip ?? "No LAN address found"}</span>
+        </div>
+        <div class="sync-row">
+          <span class="sync-label">Port</span>
+          <span class="mono sync-value">{sync.port}</span>
+        </div>
+        <div class="sync-row">
+          <span class="sync-label">Pairing token</span>
+          <code class="token-box">{sync.token ?? "Unavailable — check the OS keychain"}</code>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap mt-3">
+        <button type="button" class="btn-amber" onclick={copyToken} disabled={!sync.token}>
+          Copy token
+        </button>
+        <button type="button" class="btn-ghost" onclick={regenerateToken} disabled={regenerating}>
+          {regenerating ? "Regenerating…" : "Regenerate token"}
+        </button>
+      </div>
+      <div class="sync-device">
+        {#if sync.lastDevice}
+          <span class="key-status ok"><Icon name="check" size={13} /> Connected phone</span>
+          <span class="sync-device-name">{sync.lastDevice.name}</span>
+          <span class="muted text-sm">
+            {sync.lastDevice.lastSeenAt ? `Last synced ${fmtDate(sync.lastDevice.lastSeenAt)}` : "Seen" }
+          </span>
+        {:else}
+          <span class="key-status off">No phone connected yet</span>
+          <span class="muted text-sm">The phone appears here after its first successful sync.</span>
+        {/if}
+      </div>
+      <p class="hint">
+        The sync server runs while this app is open. On the phone, enter <span class="mono">{sync.ip ?? "this PC's IP"}:{sync.port}</span>
+        and the token above, then tap <strong>Sync now</strong>. If the phone cannot connect, allow port {sync.port} through this PC's firewall.
+        Sync schema v{sync.schemaVersion}. Keep both devices on automatic time — conflicts are resolved by each device's clock.
+      </p>
+    {:else}
+      <div class="sync-form">
+        <label class="sync-field">
+          <span class="sync-label">PC address</span>
+          <input
+            class="input-dark"
+            type="text"
+            placeholder="e.g. 192.168.1.20"
+            bind:value={syncHost}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+        </label>
+        <label class="sync-field narrow">
+          <span class="sync-label">Port</span>
+          <input class="input-dark" type="number" min="1" max="65535" bind:value={syncPort} />
+        </label>
+      </div>
+      <div class="key-form">
+        <input
+          class="input-dark"
+          type="password"
+          placeholder={sync.peerConfigured ? "Paste a new token to replace the saved one" : "Pairing token shown on the PC"}
+          bind:value={syncToken}
+          autocomplete="off"
+          onkeydown={(e) => {
+            if (e.key === "Enter") savePeer();
+          }}
+        />
+        <button type="button" class="btn-ghost" onclick={savePeer} disabled={savingSync}>
+          {savingSync ? "Saving…" : "Save connection"}
+        </button>
+        {#if sync.peerConfigured}
+          <button type="button" class="btn-ghost" onclick={clearPeer} disabled={savingSync}>Remove</button>
+        {/if}
+      </div>
+      <div class="sync-actions">
+        <button type="button" class="btn-amber" onclick={runSync} disabled={syncing || !sync.peerConfigured}>
+          <Icon name="refresh" size={17} /> {syncing ? "Syncing…" : "Sync now"}
+        </button>
+        <span class="muted text-sm">
+          {#if sync.lastLocalAt}
+            Last sync: {fmtDate(sync.lastLocalAt)}
+          {:else}
+            Never synced with the PC
+          {/if}
+        </span>
+      </div>
+      <div class="sync-device">
+        {#if sync.peerConfigured}
+          <span class="key-status ok"><Icon name="check" size={13} /> Connected server</span>
+          <span class="sync-device-name">{sync.peerHost}:{sync.peerPort ?? sync.port}</span>
+          <span class="muted text-sm">Sync schema v{sync.schemaVersion}</span>
+        {:else}
+          <span class="key-status off">No server connected</span>
+          <span class="muted text-sm">Open Settings on the PC to see its address, port and pairing token.</span>
+        {/if}
+      </div>
+    {/if}
+    <div class="notice">
+      <strong>Trusted networks only.</strong> Sync traffic is unencrypted plain HTTP. The pairing token is stored in the OS keychain.
+    </div>
+  </section>
+
   <section class="panel section">
     <div class="sec-head">
       <div class="sec-icon"><Icon name="download" size={19} /></div>
@@ -178,8 +406,7 @@
       <span class="muted text-sm">Includes media, entries, sessions, events, lists and goals.</span>
     </div>
     <div class="notice">
-      <strong>Sync is not set up yet.</strong> The database stays private on this device. Syncthing-based device sync comes later;
-      until then use this export to move your library.
+      Backups stay on this device. Use <strong>Device sync</strong> above to keep the PC and phone library in step; a JSON backup is still useful before big changes or app updates.
     </div>
   </section>
 
@@ -374,6 +601,83 @@
     font-size: 11.5px;
     color: #e7d8bd;
     line-height: 1.5;
+  }
+  .sync-grid {
+    margin-top: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+  .sync-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .sync-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    min-width: 126px;
+  }
+  .sync-value {
+    color: var(--text);
+    font-size: 12.5px;
+  }
+  .token-box {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: #d5dae2;
+    background: var(--panel-2);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 9px;
+    padding: 0.45rem 0.6rem;
+    word-break: break-all;
+    flex: 1 1 260px;
+  }
+  .sync-form {
+    margin-top: 1rem;
+    display: flex;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+  .sync-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+  .sync-field.narrow {
+    flex: 0 1 110px;
+  }
+  .sync-field .input-dark {
+    font-size: 12.5px;
+    padding-top: 0.55rem;
+    padding-bottom: 0.55rem;
+  }
+  .sync-device {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+    margin-top: 0.9rem;
+    padding: 0.65rem 0.75rem;
+    border-radius: 11px;
+    background: var(--panel-2);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .sync-device-name {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text);
+  }
+  .sync-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-top: 0.9rem;
   }
   .attr {
     margin: 0.9rem 0 0;

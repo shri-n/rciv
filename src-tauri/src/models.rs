@@ -32,6 +32,22 @@ pub struct Card {
     pub source: String,
 }
 
+/// One page of library cards plus the total number of matches.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryPage {
+    pub items: Vec<Card>,
+    pub total: i64,
+}
+
+/// One page of diary entries plus the total number of matches.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DiaryPage {
+    pub items: Vec<DiaryItem>,
+    pub total: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryFilter {
@@ -514,4 +530,49 @@ pub struct CollectionLink {
     pub done: i64,
     /// true when this media is currently a child of the collection
     pub contains: bool,
+}
+
+/// Emitted after rows from another device have been merged into the local database.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncMerged {
+    pub merged: i64,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncInfo {
+    /// "desktop" (runs the server) or "android" (syncs from the PC)
+    pub role: String,
+    pub schema_version: i64,
+    /// LAN address the phone should use (desktop only)
+    pub ip: Option<String>,
+    pub port: u16,
+    /// Pairing token shown on the desktop; never returned on phones
+    pub token: Option<String>,
+    pub peer_host: Option<String>,
+    pub peer_port: Option<u16>,
+    pub peer_configured: bool,
+    pub last_local_at: Option<i64>,
+    pub last_peer_at: Option<i64>,
+    /// Phone that last reached the PC's sync server (desktop only)
+    pub last_device: Option<SyncDeviceInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDeviceInfo {
+    pub device_id: String,
+    pub name: String,
+    pub last_seen_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncOutcome {
+    pub sent: i64,
+    pub merged: i64,
+    pub last_local_at: i64,
+    pub last_peer_at: i64,
 }

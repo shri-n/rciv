@@ -1,7 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use super::{get_meta, new_id, now_ms, set_meta};
+use super::{entry_id, get_meta, media_tag_id, new_id, now_ms, set_meta};
 use crate::api::{SearchDraft, SeasonDraft};
 use crate::models::{CustomMediaDraft, Fact, MediaEdit, MediaTag, SearchHit};
 
@@ -125,7 +125,7 @@ pub fn sync_media_tags(
              VALUES (?1, ?2, ?3, ?4, ?5, NULL)
              ON CONFLICT(media_id, kind, name) DO UPDATE SET
                updated_at = excluded.updated_at, deleted_at = NULL",
-            params![new_id(), media_id, kind, name, now],
+            params![media_tag_id(media_id, kind, name), media_id, kind, name, now],
         )
         .map_err(|e| format!("Could not save tags: {e}"))?;
     }
@@ -156,7 +156,7 @@ fn sync_tag_kind(
              VALUES (?1, ?2, ?3, ?4, ?5, NULL)
              ON CONFLICT(media_id, kind, name) DO UPDATE SET
                updated_at = excluded.updated_at, deleted_at = NULL",
-            params![new_id(), media_id, kind, name, now],
+            params![media_tag_id(media_id, kind, name), media_id, kind, name, now],
         )
         .map_err(|e| format!("Could not save tags: {e}"))?;
     }
@@ -224,7 +224,7 @@ pub fn backfill_genre_tags(conn: &Connection) -> rusqlite::Result<()> {
                 "INSERT INTO media_tags (id, media_id, kind, name, updated_at, deleted_at)
                  VALUES (?1, ?2, 'genre', ?3, ?4, NULL)
                  ON CONFLICT(media_id, kind, name) DO UPDATE SET deleted_at = NULL, updated_at = excluded.updated_at",
-                params![new_id(), id, genre, now],
+                params![media_tag_id(&id, "genre", genre), id, genre, now],
             )?;
         }
     }
@@ -531,7 +531,7 @@ pub fn ensure_entry(conn: &Connection, media_id: &str) -> Result<String, String>
             Ok(id)
         }
         None => {
-            let id = new_id();
+            let id = entry_id(media_id);
             conn.execute(
                 "INSERT INTO entries (id, media_id, status, status_override, favorite, added_at, updated_at)
                  VALUES (?1, ?2, 'planned', 0, 0, ?3, ?3)",
