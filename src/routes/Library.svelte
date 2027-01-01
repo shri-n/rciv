@@ -4,8 +4,15 @@
   import { tagKindLabel } from "$lib/format";
   import { toastError } from "$lib/toast.svelte";
   import { libraryState } from "$lib/libraryState.svelte";
+  import {
+    currentListScrollTop,
+    rememberListPosition,
+    restoreListScroll,
+    takeListPosition,
+  } from "$lib/listScroll";
   import Icon from "$components/Icon.svelte";
   import MediaCard from "$components/MediaCard.svelte";
+  import SearchableSelect from "$components/SearchableSelect.svelte";
 
   const kinds = [
     { id: "all", label: "All types" },
@@ -41,10 +48,21 @@
   let view = $state<"grid" | "list">(libraryState.view);
   let favOnly = $state(libraryState.favOnly);
   let q = $state(libraryState.q);
+  let collectionId = $state(libraryState.collectionId ?? "");
   let metaTag = $state<string | null>(libraryState.metaTag);
   let metaTagKind = $state<string | null>(libraryState.metaTagKind);
-  let personalTag = $state<string | null>(libraryState.personalTag);
+  let personalTag = $state(libraryState.personalTag ?? "");
   let lastQuery = "";
+  let lastPersonalTag: string | null = null;
+
+  let collectionOptions = $state<{ value: string; label: string; hint?: string }[]>([
+    { value: "", label: "All collections" },
+  ]);
+  let personalTagOptions = $state<{ value: string; label: string }[]>([
+    { value: "", label: "All personal tags" },
+  ]);
+
+  let rootEl = $state<HTMLElement | null>(null);
 
   $effect(() => {
     libraryState.kind = kind;
@@ -53,9 +71,41 @@
     libraryState.view = view;
     libraryState.favOnly = favOnly;
     libraryState.q = q;
+    libraryState.collectionId = collectionId || null;
     libraryState.metaTag = metaTag;
     libraryState.metaTagKind = metaTagKind;
-    libraryState.personalTag = personalTag;
+    libraryState.personalTag = personalTag || null;
+  });
+
+  $effect(() => {
+    let cancelled = false;
+    api
+      .listCollections(null)
+      .then((cols) => {
+        if (cancelled) return;
+        collectionOptions = [
+          { value: "", label: "All collections" },
+          ...cols.map((c) => ({
+            value: c.id,
+            label: c.name,
+            hint: `${c.done}/${c.total}`,
+          })),
+        ];
+      })
+      .catch(() => {});
+    api
+      .listPersonalTags()
+      .then((tags) => {
+        if (cancelled) return;
+        personalTagOptions = [
+          { value: "", label: "All personal tags" },
+          ...tags.map((t) => ({ value: t, label: t })),
+        ];
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   });
 
   const PAGE_SIZE = 60;
@@ -67,26 +117,41 @@
   let loadEpoch = 0;
 
   const hasFilters = $derived(
-    kind !== "all" || status !== "any" || favOnly || q.trim() !== "" || !!metaTag || !!personalTag,
+    kind !== "all" ||
+      status !== "any" ||
+      favOnly ||
+      q.trim() !== "" ||
+      !!collectionId ||
+      !!metaTag ||
+      !!personalTag,
   );
 
   $effect(() => {
     const qs = router.querystring ?? "";
     if (qs === lastQuery) return;
     lastQuery = qs;
+    if (!qs) return;
     const params = new URLSearchParams(qs);
     const nextTag = params.get("tag");
     const nextKind = params.get("tagKind");
     const nextPersonal = params.get("personalTag");
     metaTag = nextTag;
     metaTagKind = nextTag && nextKind ? nextKind : null;
-    personalTag = nextPersonal;
+    personalTag = nextPersonal ?? "";
     if (nextTag || nextPersonal) {
       kind = "all";
       status = "any";
       favOnly = false;
       q = "";
     }
+  });
+
+  $effect(() => {
+    const value = personalTag;
+    if (value === lastPersonalTag) return;
+    lastPersonalTag = value;
+    // Drop the one-shot ?personalTag=... URL once the select takes over.
+    if (router.querystring) push("/library");
   });
 
   function currentFilter(): LibraryFilter {
@@ -97,25 +162,51 @@
       q: q.trim() || null,
       sort,
       list: null,
-      tag: personalTag,
+      collectionId: collectionId || null,
+      tag: personalTag || null,
       metaTag,
       metaTagKind,
     };
   }
 
+  function filterSignature(): string {
+    return JSON.stringify({ ...currentFilter(), view });
+  }
+
+  const initialRestore = takeListPosition("library", filterSignature());
+  let restoreHandled = false;
+
+  function rememberOpen(card: Card) {
+    rememberListPosition({
+      route: "library",
+      filterSig: filterSignature(),
+      itemId: card.id,
+      scrollTop: currentListScrollTop(),
+      count: cards.length,
+    });
+  }
+
   $effect(() => {
     const f = currentFilter();
+    const sig = filterSignature();
+    let restore = null;
+    if (!restoreHandled && initialRestore && initialRestore.filterSig === sig) {
+      restore = initialRestore;
+    }
+    restoreHandled = true;
+    const limit = restore ? Math.max(PAGE_SIZE, restore.count) : PAGE_SIZE;
     const epoch = ++loadEpoch;
     let cancelled = false;
     loading = true;
     loadingMore = false;
     api
-      .libraryPage(f, PAGE_SIZE, 0)
+      .libraryPage(f, limit, 0)
       .then((res) => {
         if (cancelled || epoch !== loadEpoch) return;
         cards = res.items;
         total = res.total;
         error = null;
+        if (restore) void restoreListScroll(rootEl, "data-media-id", restore);
       })
       .catch((e) => {
         if (cancelled || epoch !== loadEpoch) return;
@@ -150,21 +241,21 @@
     status = "any";
     favOnly = false;
     q = "";
+    collectionId = "";
     metaTag = null;
     metaTagKind = null;
-    personalTag = null;
+    personalTag = "";
     if (router.querystring) push("/library");
   }
 
   function clearTag() {
     metaTag = null;
     metaTagKind = null;
-    personalTag = null;
     if (router.querystring) push("/library");
   }
 </script>
 
-<div class="fade-up">
+<div class="fade-up" bind:this={rootEl}>
   <div class="lib-head">
     <div class="flex items-baseline gap-3">
       <h1 class="page-title">Library</h1>
@@ -195,6 +286,20 @@
           <option value={s.id}>{s.label}</option>
         {/each}
       </select>
+      <SearchableSelect
+        bind:value={collectionId}
+        options={collectionOptions}
+        placeholder="All collections"
+        ariaLabel="Filter by collection"
+        class="lib-tool-search"
+      />
+      <SearchableSelect
+        bind:value={personalTag}
+        options={personalTagOptions}
+        placeholder="All personal tags"
+        ariaLabel="Filter by personal tag"
+        class="lib-tool-search"
+      />
       <select class="input-dark tool-select" bind:value={sort} aria-label="Sort by">
         {#each sorts as s}
           <option value={s.id}>Sort: {s.label}</option>
@@ -212,16 +317,10 @@
         />
       </div>
     </div>
-    {#if metaTag || personalTag}
+    {#if metaTag}
       <div class="tag-filter-bar">
-        {#if personalTag}
-          <span class="muted text-xs">Personal tag</span>
-          <span class="chip active">{personalTag}</span>
-        {/if}
-        {#if metaTag}
-          <span class="muted text-xs">{metaTagKind ? tagKindLabel(metaTagKind) : "Imported tag"}</span>
-          <span class="chip active">{metaTag}</span>
-        {/if}
+        <span class="muted text-xs">{metaTagKind ? tagKindLabel(metaTagKind) : "Imported tag"}</span>
+        <span class="chip active">{metaTag}</span>
         <button type="button" class="chip" onclick={clearTag}>Clear tag</button>
       </div>
     {/if}
@@ -251,7 +350,7 @@
   {:else}
     <div class={["items-area", view, loading && cards.length > 0 ? "dim" : ""].join(" ")}>
       {#each cards as card (card.id)}
-        <MediaCard {card} layout={view} />
+        <MediaCard {card} layout={view} onopen={rememberOpen} />
       {/each}
     </div>
     {#if cards.length < total}
@@ -338,6 +437,19 @@
     background-color: var(--chip);
     border-color: transparent;
   }
+  .fade-up :global(.searchable-select.lib-tool-search) {
+    flex: 0 1 170px;
+    width: 170px;
+    min-width: 120px;
+  }
+  .fade-up :global(.searchable-select.lib-tool-search .field input) {
+    height: 38px;
+    padding-top: 0;
+    padding-bottom: 0;
+    font-size: 12px;
+    background-color: var(--chip);
+    border-color: transparent;
+  }
   .lib-search {
     position: relative;
     display: flex;
@@ -412,6 +524,10 @@
       gap: 0.5rem;
     }
     .tool-select {
+      width: 100%;
+    }
+    .fade-up :global(.searchable-select.lib-tool-search) {
+      flex: 1 1 auto;
       width: 100%;
     }
     .fav-chip {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type KeyStatus, type LegacyImportSummary, type LegacyRepairSummary, type SyncInfo } from "$lib/api";
+  import { api, type KeyStatus, type SyncInfo } from "$lib/api";
   import { fmtDate } from "$lib/format";
   import { syncStore } from "$lib/sync.svelte";
   import { THEMES, setTheme, themeState } from "$lib/theme.svelte";
@@ -11,11 +11,6 @@
   let values = $state<Record<string, string>>({});
   let saving = $state<string | null>(null);
   let exporting = $state(false);
-  let legacyPath = $state("");
-  let importingLegacy = $state(false);
-  let legacyResult = $state<LegacyImportSummary | null>(null);
-  let repairingLegacy = $state(false);
-  let repairResult = $state<LegacyRepairSummary | null>(null);
 
   let sync = $state<SyncInfo | null>(null);
   let syncHost = $state("");
@@ -169,45 +164,6 @@
       toastError(e);
     } finally {
       saving = null;
-    }
-  }
-
-  async function importLegacy() {
-    if (importingLegacy) return;
-    importingLegacy = true;
-    legacyResult = null;
-    try {
-      const result = await api.importLegacyMediavault(legacyPath.trim() || null);
-      legacyResult = result;
-      const skipped = result.skipped > 0 ? `, skipped ${result.skipped}` : "";
-      toast(
-        `Imported ${result.imported} titles${skipped} (${result.seasons} seasons, ${result.sessions} runs, ${result.events} events)`,
-        "success",
-      );
-    } catch (e) {
-      toastError(e);
-    } finally {
-      importingLegacy = false;
-    }
-  }
-
-  async function repairLegacy() {
-    if (repairingLegacy) return;
-    repairingLegacy = true;
-    repairResult = null;
-    try {
-      const result = await api.repairLegacySources(null);
-      repairResult = result;
-      toast(
-        `Matched ${result.matched} of ${result.total} legacy titles to API sources` +
-          (result.unmatched > 0 ? `, ${result.unmatched} unmatched` : "") +
-          (result.failed > 0 ? `, ${result.failed} failed` : ""),
-        result.failed > 0 ? "error" : "success",
-      );
-    } catch (e) {
-      toastError(e);
-    } finally {
-      repairingLegacy = false;
     }
   }
 
@@ -437,54 +393,6 @@
 
   <section class="panel section">
     <div class="sec-head">
-      <div class="sec-icon"><Icon name="library" size={19} /></div>
-      <div>
-        <h2>Legacy MediaVault import</h2>
-        <p>One-time import of titles, ratings, reviews, seasons, tags and history from the old MediaVault app.</p>
-      </div>
-    </div>
-    <div class="legacy-form">
-      <label class="sync-field legacy-field">
-        <span class="sync-label">Old MediaVault database path</span>
-        <input
-          class="input-dark"
-          type="text"
-          placeholder="Leave empty for ~/.config/mediavault/mediavault.db"
-          bind:value={legacyPath}
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck="false"
-        />
-      </label>
-      <button type="button" class="btn-amber" onclick={importLegacy} disabled={importingLegacy}>
-        <Icon name="download" size={17} /> {importingLegacy ? "Importing…" : "Import MediaVault DB"}
-      </button>
-      <button type="button" class="btn-ghost" onclick={repairLegacy} disabled={repairingLegacy}>
-        <Icon name="refresh" size={17} /> {repairingLegacy ? "Matching sources…" : "Match API sources"}
-      </button>
-    </div>
-    {#if legacyResult}
-      <div class="notice">
-        Imported {legacyResult.imported} titles, {legacyResult.seasons} seasons, {legacyResult.sessions} runs and {legacyResult.events} events.
-        {#if legacyResult.skipped > 0}
-          Skipped {legacyResult.skipped} already imported or unsupported entries.
-        {/if}
-      </div>
-    {/if}
-    {#if repairResult}
-      <div class="notice">
-        Matched {repairResult.matched} of {repairResult.total} legacy titles to API sources
-        ({repairResult.unmatched} unmatched, {repairResult.failed} failed).
-      </div>
-    {/if}
-    <p class="hint">
-      Imported titles are stored as local <span class="mono">custom</span> entries and keep their original metadata, progress, ratings and reviews.
-      The import is idempotent — running it again skips titles already imported. Export a backup first if you want a snapshot of the current library.
-    </p>
-  </section>
-
-  <section class="panel section">
-    <div class="sec-head">
       <div class="sec-icon"><Icon name="download" size={19} /></div>
       <div>
         <h2>Backup</h2>
@@ -693,20 +601,6 @@
     font-size: 11.5px;
     color: #e7d8bd;
     line-height: 1.5;
-  }
-  .legacy-form {
-    margin-top: 1rem;
-    display: flex;
-    align-items: flex-end;
-    gap: 0.6rem;
-    flex-wrap: wrap;
-  }
-  .legacy-field {
-    flex: 1 1 280px;
-  }
-  .legacy-form .btn-amber {
-    padding: 0.55rem 0.95rem;
-    font-size: 12px;
   }
   .sync-grid {
     margin-top: 1rem;

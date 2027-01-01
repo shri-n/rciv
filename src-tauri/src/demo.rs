@@ -108,8 +108,8 @@ fn insert_event(
     at: i64,
 ) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO events (id, session_id, type, value, season, unit, note, at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        "INSERT INTO events (id, session_id, type, value, season, unit, note, at, updated_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)",
         params![new_id(), session_id, kind, value, season, unit, note, at],
     )
     .map_err(|e| e.to_string())?;

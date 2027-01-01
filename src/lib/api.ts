@@ -40,6 +40,7 @@ export const api = {
   createCollectionWithChild: (name: string, childId: string) => unwrap(commands.createCollectionWithChild(name, childId)),
   createCollectionChild: (parentId: string, draft: CustomMediaDraft) => unwrap(commands.createCollectionChild(parentId, draft)),
   listCollections: (mediaId: string | null = null): Promise<CollectionLink[]> => unwrap(commands.listCollections(mediaId)),
+  listPersonalTags: () => unwrap(commands.listPersonalTags()),
   logProgress: (sessionId: string, value: number, season: number | null = null, note: string | null = null, at: number | null = null) =>
     unwrap(commands.logProgress(sessionId, value, season, note, at)),
   addNote: (sessionId: string, note: string, at: number | null = null) => unwrap(commands.addNote(sessionId, note, at)),
@@ -47,6 +48,11 @@ export const api = {
     unwrap(commands.setStatus(mediaId, status, at)),
   startRewatch: (mediaId: string, at: number | null = null) => unwrap(commands.startRewatch(mediaId, at)),
   updateEventAt: (eventId: string, at: number) => unwrap(commands.updateEventAt(eventId, at)),
+  updateProgressEvent: (eventId: string, value: number, at: number | null = null) =>
+    unwrap(commands.updateProgressEvent(eventId, value, at)),
+  updateNoteEvent: (eventId: string, note: string, at: number | null = null) =>
+    unwrap(commands.updateNoteEvent(eventId, note, at)),
+  deleteEvent: (eventId: string) => unwrap(commands.deleteEvent(eventId)),
   saveReview: (sessionId: string, rating: number | null, review: string | null, spoiler: boolean) =>
     unwrap(commands.saveReview(sessionId, rating, review, spoiler)),
   setFavorite: (mediaId: string, favorite: boolean) => unwrap(commands.setFavorite(mediaId, favorite)),
@@ -72,8 +78,6 @@ export const api = {
   keyStatus: (): Promise<KeyStatus[]> => commands.keyStatus(),
   setApiKey: (provider: string, value: string) => unwrap(commands.setApiKey(provider, value)),
   clearApiKey: (provider: string) => unwrap(commands.clearApiKey(provider)),
-  importLegacyMediavault: (path: string | null = null) => unwrap(commands.importLegacyMediavault(path)),
-  repairLegacySources: (limit: number | null = null) => unwrap(commands.repairLegacySources(limit)),
   exportJson: () => unwrap(commands.exportJson()),
   exportJsonFile: () => unwrap(commands.exportJsonFile()),
   syncInfo: () => unwrap(commands.syncInfo()),

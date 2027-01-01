@@ -2,7 +2,7 @@ use tauri::State;
 
 use crate::api;
 use crate::db::export::export_json as do_export;
-use crate::db::{legacy, lists, library as libq, links, media, progress, stats as statsq, tags, timeline as timelineq, Db};
+use crate::db::{lists, library as libq, links, media, progress, stats as statsq, tags, timeline as timelineq, Db};
 use crate::keys;
 use crate::models::*;
 
@@ -187,6 +187,34 @@ pub fn update_event_at(db: State<'_, Db>, event_id: String, at: i64) -> Result<(
 
 #[tauri::command]
 #[specta::specta]
+pub fn update_progress_event(
+    db: State<'_, Db>,
+    event_id: String,
+    value: i64,
+    at: Option<i64>,
+) -> Result<(), String> {
+    with_conn(&db, |c| progress::update_progress_event(c, &event_id, value, at))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_note_event(
+    db: State<'_, Db>,
+    event_id: String,
+    note: String,
+    at: Option<i64>,
+) -> Result<(), String> {
+    with_conn(&db, |c| progress::update_note_event(c, &event_id, &note, at))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn delete_event(db: State<'_, Db>, event_id: String) -> Result<(), String> {
+    with_conn(&db, |c| progress::delete_event(c, &event_id))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn save_review(
     db: State<'_, Db>,
     session_id: String,
@@ -307,6 +335,12 @@ pub fn list_collections(db: State<'_, Db>, media_id: Option<String>) -> Result<V
     with_conn(&db, |c| links::list_collections(c, media_id.as_deref()))
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn list_personal_tags(db: State<'_, Db>) -> Result<Vec<String>, String> {
+    with_conn(&db, |c| tags::list_personal_tags(c))
+}
+
 // ---------------------------------------------------------------------------
 // Lists & goals
 // ---------------------------------------------------------------------------
@@ -422,61 +456,6 @@ pub fn clear_api_key(provider: String) -> Result<(), String> {
         return Err(format!("Unknown provider: {provider}"));
     }
     keys::delete_key(&provider)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub fn import_legacy_mediavault(
-    db: State<'_, Db>,
-    path: Option<String>,
-) -> Result<LegacyImportSummary, String> {
-    let path = legacy::resolve_path(path.as_deref());
-    with_conn(&db, |c| legacy::import_mediavault(c, &path))
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn repair_legacy_sources(
-    db: State<'_, Db>,
-    limit: Option<i64>,
-) -> Result<LegacyRepairSummary, String> {
-    let candidates = with_conn(&db, |c| legacy::list_unresolved_legacy(c, limit))?;
-    let mut summary = LegacyRepairSummary {
-        total: candidates.len() as i64,
-        ..Default::default()
-    };
-    let mut iter = candidates.into_iter();
-    let mut set = tokio::task::JoinSet::new();
-    for _ in 0..6 {
-        if let Some(candidate) = iter.next() {
-            set.spawn(async move {
-                let resolved = legacy::resolve_candidate(&candidate).await;
-                (candidate.media_id, resolved)
-            });
-        }
-    }
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok((old_id, Ok(Some((source, source_id))))) => {
-                match with_conn(&db, |c| {
-                    legacy::rekey_imported_media(c, &old_id, &source, &source_id)
-                }) {
-                    Ok(true) => summary.matched += 1,
-                    Ok(false) => summary.skipped += 1,
-                    Err(_) => summary.failed += 1,
-                }
-            }
-            Ok((_, Ok(None))) => summary.unmatched += 1,
-            Ok((_, Err(_))) | Err(_) => summary.failed += 1,
-        }
-        if let Some(candidate) = iter.next() {
-            set.spawn(async move {
-                let resolved = legacy::resolve_candidate(&candidate).await;
-                (candidate.media_id, resolved)
-            });
-        }
-    }
-    Ok(summary)
 }
 
 #[tauri::command]

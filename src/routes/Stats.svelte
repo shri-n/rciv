@@ -1,22 +1,12 @@
 <script lang="ts">
+  import { push } from "svelte-spa-router";
+  import { api, errorMessage, type StatsView } from "$lib/api";
   import {
-    api,
-    errorMessage,
-    type StatsView,
-    type TimelinePoint,
-    type TimelineView,
-  } from "$lib/api";
-  import {
-    eventDetail,
-    eventTitle,
-    fmtDate,
     fmtNumber,
     fromDateInput,
     kindLabel,
-    statusColor,
     toDateInput,
     todayInput,
-    trimmed,
   } from "$lib/format";
   import { toast, toastError } from "$lib/toast.svelte";
 
@@ -69,11 +59,6 @@
   let view = $state<StatsView | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
-
-  let tab = $state<"overview" | "gantt" | "lines">("overview");
-  let timeline = $state<TimelineView | null>(null);
-  let timelineLoading = $state(false);
-  let timelineError = $state<string | null>(null);
 
   $effect(() => {
     const p = period;
@@ -129,232 +114,109 @@
     view?.bucket === "day" ? "Finished per day" : view?.bucket === "week" ? "Finished per week" : "Finished per month",
   );
 
-  $effect(() => {
-    if (tab === "overview") return;
-    const p = period;
-    const f = customFrom;
-    const t = customTo;
-    void reloadKey;
-    let cancelled = false;
-    timelineLoading = true;
-    timelineError = null;
-    api
-      .timeline(p, p === "custom" ? f : null, p === "custom" ? t : null)
-      .then((res) => {
-        if (cancelled) return;
-        timeline = res;
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        timelineError = errorMessage(e);
-      })
-      .finally(() => {
-        if (!cancelled) timelineLoading = false;
+  // --- activity heatmap ----------------------------------------------------
+  interface HeatCell {
+    key: string;
+    date: string;
+    count: number;
+    label: string;
+  }
+
+  const activityMax = $derived(Math.max(1, ...(view?.activity ?? []).map((d) => d.count)));
+  const activityTotal = $derived((view?.activity ?? []).reduce((sum, d) => sum + d.count, 0));
+  const activeDays = $derived((view?.activity ?? []).filter((d) => d.count > 0).length);
+  const activityWeeks = $derived.by(() => {
+    const days = view?.activity ?? [];
+    if (days.length === 0) return [] as (HeatCell | null)[][];
+    const cells: (HeatCell | null)[] = [];
+    const first = new Date(`${days[0].date}T00:00:00`);
+    for (let i = 0; i < first.getDay(); i++) cells.push(null);
+    for (const d of days) {
+      const dt = new Date(`${d.date}T00:00:00`);
+      cells.push({
+        key: d.date,
+        date: d.date,
+        count: d.count,
+        label: dt.toLocaleDateString(undefined, {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        }),
       });
-    return () => {
-      cancelled = true;
+    }
+    while (cells.length % 7 !== 0) cells.push(null);
+    const weeks: (HeatCell | null)[][] = [];
+    for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
+    return weeks;
+  });
+
+  function heatLevel(count: number, max: number): string {
+    if (count <= 0) return "l0";
+    const ratio = count / Math.max(1, max);
+    if (ratio <= 0.25) return "l1";
+    if (ratio <= 0.5) return "l2";
+    if (ratio <= 0.75) return "l3";
+    return "l4";
+  }
+
+  // --- previous period comparison -----------------------------------------
+  type Delta = { dir: "up" | "down" | "flat"; text: string };
+
+  function pctDelta(cur: number, was: number): Delta {
+    if (was === 0 && cur === 0) return { dir: "flat", text: "no change" };
+    if (was === 0) return { dir: "up", text: "new" };
+    const pct = ((cur - was) / Math.abs(was)) * 100;
+    if (Math.abs(pct) < 0.05) return { dir: "flat", text: "0%" };
+    const rounded = Math.abs(pct) >= 10 ? Math.round(pct) : Math.round(pct * 10) / 10;
+    return { dir: pct > 0 ? "up" : "down", text: `${pct > 0 ? "+" : ""}${rounded}%` };
+  }
+
+  function ratingDelta(cur: number | null, was: number | null): Delta {
+    if (cur == null || was == null) return { dir: "flat", text: "—" };
+    const diff = cur - was;
+    if (Math.abs(diff) < 0.005) return { dir: "flat", text: "0.00" };
+    return {
+      dir: diff > 0 ? "up" : "down",
+      text: `${diff > 0 ? "+" : ""}${diff.toFixed(2)}`,
     };
+  }
+
+  const finishedDelta = $derived(
+    view && view.previous ? pctDelta(view.finished, view.previous.finished) : null,
+  );
+  const ratingChange = $derived(
+    view && view.previous ? ratingDelta(view.avgRating, view.previous.avgRating) : null,
+  );
+  const timeDelta = $derived(
+    view && view.previous ? pctDelta(view.timeHours, view.previous.timeHours) : null,
+  );
+
+  // --- derived insights from existing stats --------------------------------
+  const completionRate = $derived(
+    view && view.library.total > 0
+      ? Math.round((view.library.completed / view.library.total) * 100)
+      : 0,
+  );
+  const bucketNoun = $derived(
+    view?.bucket === "day" ? "day" : view?.bucket === "week" ? "week" : "month",
+  );
+  const avgPerBucket = $derived.by(() => {
+    const buckets = view?.byMonth ?? [];
+    if (buckets.length === 0) return 0;
+    return buckets.reduce((sum, b) => sum + b.count, 0) / buckets.length;
   });
-
-  // --- timeline charts -----------------------------------------------------
-  function timePos(at: number, start: number, end: number): number {
-    const span = Math.max(1, end - start);
-    return Math.min(100, Math.max(0, ((at - start) / span) * 100));
-  }
-
-  function fmtTick(ms: number, span: number): string {
-    const d = new Date(ms);
-    if (span > 300 * 86_400_000) {
-      return new Intl.DateTimeFormat("en-US", { month: "short", year: "2-digit" }).format(d);
+  const busiestBucket = $derived.by(() => {
+    const buckets = view?.byMonth ?? [];
+    let best: { label: string; count: number } | null = null;
+    for (const b of buckets) {
+      if (b.count > 0 && (!best || b.count > best.count)) best = b;
     }
-    if (span > 2 * 86_400_000) {
-      return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(d);
-    }
-    return new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "numeric" }).format(d);
-  }
-
-  function pointTip(p: TimelinePoint): string {
-    const bits = [fmtDate(p.at)];
-    const label = eventTitle(p);
-    const detail = eventDetail(p);
-    bits.push(detail ? `${label} · ${detail}` : label);
-    if (p.percent != null) bits.push(`${Math.round(p.percent)}%`);
-    if (p.note) bits.push(`“${trimmed(p.note, 80)}”`);
-    return bits.join(" — ");
-  }
-
-  const timelineTicks = $derived.by(() => {
-    const tl = timeline;
-    if (!tl) return [] as { pos: number; label: string }[];
-    const start = tl.rangeStart;
-    const end = tl.rangeEnd;
-    const span = Math.max(1, end - start);
-    const count = 5;
-    const out: { pos: number; label: string }[] = [];
-    for (let i = 0; i <= count; i++) {
-      const at = start + (span * i) / count;
-      out.push({ pos: (i / count) * 100, label: fmtTick(at, span) });
-    }
-    return out;
+    return best;
   });
-
-  interface GanttBar {
-    key: string;
-    title: string;
-    kind: string;
-    number: number;
-    rewatch: boolean;
-    color: string;
-    left: number;
-    width: number;
-    tooltip: string;
-    dots: { key: string; pos: number; title: string; kind: string }[];
-  }
-
-  const ganttBars = $derived.by(() => {
-    const tl = timeline;
-    if (!tl) return [] as GanttBar[];
-    const now = Date.now();
-    const bars: GanttBar[] = [];
-    for (const row of tl.rows) {
-      for (const s of row.sessions) {
-        const points = s.points;
-        const startRaw = s.startedAt ?? points[0]?.at ?? tl.rangeStart;
-        let endRaw: number;
-        if (s.endedAt != null) endRaw = s.endedAt;
-        else if (s.status === "active") endRaw = Math.max(now, points[points.length - 1]?.at ?? startRaw);
-        else endRaw = points[points.length - 1]?.at ?? startRaw;
-        if (endRaw < startRaw) endRaw = startRaw;
-        if (endRaw < tl.rangeStart || startRaw > tl.rangeEnd) continue;
-        const clippedStart = Math.max(startRaw, tl.rangeStart);
-        const clippedEnd = Math.min(Math.max(endRaw, startRaw), tl.rangeEnd);
-        const left = timePos(clippedStart, tl.rangeStart, tl.rangeEnd);
-        const right = timePos(clippedEnd, tl.rangeStart, tl.rangeEnd);
-        const width = Math.max(0.8, Math.min(100 - left, right - left));
-        const inRange = points.filter((p) => p.at >= tl.rangeStart && p.at <= tl.rangeEnd);
-        const step = Math.max(1, Math.ceil(inRange.length / 60));
-        const shown = inRange.filter((p, i) => p.type === "finished" || i % step === 0);
-        bars.push({
-          key: `${row.mediaId}:${s.id}`,
-          title: row.title,
-          kind: row.type,
-          number: s.number,
-          rewatch: s.rewatch,
-          color: statusColor(s.status),
-          left,
-          width,
-          tooltip: `${row.title} — ${fmtDate(startRaw)} → ${s.endedAt != null ? fmtDate(s.endedAt) : "ongoing"} (${s.status})`,
-          dots: shown.map((p, i) => ({
-            key: `${s.id}:${i}:${p.at}`,
-            pos: timePos(p.at, tl.rangeStart, tl.rangeEnd),
-            title: pointTip(p),
-            kind: p.type,
-          })),
-        });
-      }
-    }
-    return bars;
-  });
-
-  interface LineSeries {
-    key: string;
-    title: string;
-    kind: string;
-    number: number;
-    rewatch: boolean;
-    color: string;
-    path: string;
-    circles: { key: string; x: number; y: number; tip: string }[];
-    lastPercent: number;
-    lastAt: number;
-  }
-
-  const LINE_COLORS = [
-    "#fb7a4a",
-    "#34d399",
-    "#60a5fa",
-    "#f472b6",
-    "#fbbf24",
-    "#a78bfa",
-    "#22d3ee",
-    "#f87171",
-    "#a3e635",
-    "#e879f9",
-  ];
-  const SVG_W = 800;
-  const SVG_H = 300;
-  const PAD_L = 38;
-  const PAD_R = 14;
-  const PAD_T = 14;
-  const PAD_B = 28;
-  const CHART_W = SVG_W - PAD_L - PAD_R;
-  const CHART_H = SVG_H - PAD_T - PAD_B;
-
-  function chartX(at: number, start: number, end: number): number {
-    return PAD_L + (timePos(at, start, end) / 100) * CHART_W;
-  }
-  function chartY(pct: number): number {
-    return PAD_T + (1 - Math.min(100, Math.max(0, pct)) / 100) * CHART_H;
-  }
-
-  const lineSeries = $derived.by(() => {
-    const tl = timeline;
-    if (!tl) return [] as LineSeries[];
-    const start = tl.rangeStart;
-    const end = tl.rangeEnd;
-    const raw: LineSeries[] = [];
-    let idx = 0;
-    for (const row of tl.rows) {
-      for (const s of row.sessions) {
-        const valid = s.points.filter((p): p is TimelinePoint & { percent: number } => p.percent != null);
-        if (valid.length === 0) continue;
-        if (!valid.some((p) => p.at >= start && p.at < end)) continue;
-        const pts: { at: number; percent: number }[] = [];
-        const before = [...valid].reverse().find((p) => p.at < start);
-        if (before) pts.push({ at: start, percent: before.percent });
-        for (const p of valid) {
-          if (p.at >= start && p.at <= end) pts.push({ at: p.at, percent: p.percent });
-        }
-        pts.sort((a, b) => a.at - b.at);
-        const dedup: { at: number; percent: number }[] = [];
-        for (const p of pts) {
-          const last = dedup[dedup.length - 1];
-          if (last && last.at === p.at) dedup[dedup.length - 1] = p;
-          else dedup.push(p);
-        }
-        if (dedup.length === 0) continue;
-        const coords = dedup.map((p) => ({
-          at: p.at,
-          percent: p.percent,
-          x: chartX(p.at, start, end),
-          y: chartY(p.percent),
-        }));
-        const path = coords
-          .map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-          .join(" ");
-        raw.push({
-          key: `${row.mediaId}:${s.id}`,
-          title: row.title,
-          kind: row.type,
-          number: s.number,
-          rewatch: s.rewatch,
-          color: LINE_COLORS[idx % LINE_COLORS.length],
-          path,
-          circles: coords.map((c, i) => ({
-            key: `${row.mediaId}:${s.id}:${i}`,
-            x: c.x,
-            y: c.y,
-            tip: `${row.title} — ${fmtDate(c.at)} — ${Math.round(c.percent)}%`,
-          })),
-          lastPercent: dedup[dedup.length - 1].percent,
-          lastAt: dedup[dedup.length - 1].at,
-        });
-        idx++;
-      }
-    }
-    return raw.sort((a, b) => b.lastAt - a.lastAt);
-  });
-  const visibleLines = $derived(lineSeries.slice(0, 12));
+  const avgTimePerFinish = $derived(
+    view && view.finished > 0 ? view.timeHours / view.finished : 0,
+  );
 
   // --- goals ---------------------------------------------------------------
   let goalKind = $state("book");
@@ -419,32 +281,7 @@
     </div>
   {/if}
 
-  <div class="view-tabs">
-    <button
-      type="button"
-      class={tab === "overview" ? "view-tab active" : "view-tab"}
-      onclick={() => (tab = "overview")}
-    >
-      Overview
-    </button>
-    <button
-      type="button"
-      class={tab === "gantt" ? "view-tab active" : "view-tab"}
-      onclick={() => (tab = "gantt")}
-    >
-      Gantt
-    </button>
-    <button
-      type="button"
-      class={tab === "lines" ? "view-tab active" : "view-tab"}
-      onclick={() => (tab = "lines")}
-    >
-      Progress lines
-    </button>
-  </div>
-
-  {#if tab === "overview"}
-    {#if error}
+  {#if error}
     <div class="panel p-5 mt-4 text-center text-[var(--danger)]">{error}</div>
   {:else if !view}
     <div class="muted text-center py-10">Loading stats…</div>
@@ -454,14 +291,29 @@
         <div class="panel stat-card">
           <div class="stat-num">{view.finished}</div>
           <div class="stat-label">finished</div>
+          {#if view.previous && finishedDelta}
+            <div class={`stat-delta ${finishedDelta.dir}`}>
+              {finishedDelta.text} vs {view.previous.rangeLabel}
+            </div>
+          {/if}
         </div>
         <div class="panel stat-card">
           <div class="stat-num">{view.avgRating != null ? fmtNumber(view.avgRating, 2) : "—"}</div>
           <div class="stat-label">avg rating</div>
+          {#if view.previous && ratingChange}
+            <div class={`stat-delta ${ratingChange.dir}`}>
+              {ratingChange.text} vs {view.previous.rangeLabel}
+            </div>
+          {/if}
         </div>
         <div class="panel stat-card">
           <div class="stat-num">{Math.round(view.timeHours * 10) / 10}h</div>
           <div class="stat-label">time spent</div>
+          {#if view.previous && timeDelta}
+            <div class={`stat-delta ${timeDelta.dir}`}>
+              {timeDelta.text} vs {view.previous.rangeLabel}
+            </div>
+          {/if}
         </div>
       </div>
 
@@ -500,6 +352,122 @@
             {/each}
           </div>
         {/if}
+      </div>
+
+      <div class="panel heatmap-panel">
+        <div class="heatmap-head">
+          <h2 class="panel-title" style="margin:0">Activity heatmap</h2>
+          <span class="muted text-xs">
+            {activityTotal} finished · {activeDays} active day{activeDays === 1 ? "" : "s"}
+          </span>
+        </div>
+        {#if view.activity.length === 0}
+          <div class="chart-empty muted">No activity in this period yet.</div>
+        {:else}
+          <div class="heatmap-scroll">
+            <div class="heatmap-grid" role="img" aria-label="Daily finishes heatmap">
+              {#each activityWeeks as week, wi (wi)}
+                <div class="heat-week">
+                  {#each week as cell, di (cell?.key ?? `pad-${wi}-${di}`)}
+                    {#if cell}
+                      <div
+                        class={`heat-cell ${heatLevel(cell.count, activityMax)}`}
+                        title={`${cell.label}: ${cell.count} finished`}
+                      ></div>
+                    {:else}
+                      <div class="heat-cell blank"></div>
+                    {/if}
+                  {/each}
+                </div>
+              {/each}
+            </div>
+          </div>
+          <div class="heatmap-legend">
+            <span class="muted text-xs">Less</span>
+            <span class="heat-cell l0"></span>
+            <span class="heat-cell l1"></span>
+            <span class="heat-cell l2"></span>
+            <span class="heat-cell l3"></span>
+            <span class="heat-cell l4"></span>
+            <span class="muted text-xs">More</span>
+          </div>
+        {/if}
+      </div>
+
+      <div class="panel insights-panel">
+        <h2 class="panel-title">Highlights</h2>
+        <div class="insight-grid">
+          <div class="insight">
+            <span class="insight-num">{completionRate}%</span>
+            <span class="stat-label">completion rate</span>
+          </div>
+          <div class="insight">
+            <span class="insight-num">{fmtNumber(avgPerBucket, 1)}</span>
+            <span class="stat-label">avg per {bucketNoun}</span>
+          </div>
+          <div class="insight">
+            <span class="insight-num">{busiestBucket?.label ?? "—"}</span>
+            <span class="stat-label">
+              busiest {bucketNoun}{busiestBucket ? ` · ${busiestBucket.count}` : ""}
+            </span>
+          </div>
+          <div class="insight">
+            <span class="insight-num">
+              {avgTimePerFinish > 0 ? `${fmtNumber(avgTimePerFinish, 1)}h` : "—"}
+            </span>
+            <span class="stat-label">avg time / finish</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="lower-grid">
+        <div class="panel side-panel">
+          <h2 class="panel-title">Top rated</h2>
+          {#if view.topRated.length === 0}
+            <p class="muted text-sm">Rate something finished in this period to see this list.</p>
+          {:else}
+            <div class="rank-list">
+              {#each view.topRated as item, i (item.mediaId)}
+                <button
+                  type="button"
+                  class="rank-row"
+                  onclick={() => push(`/media/${encodeURIComponent(item.mediaId)}`)}
+                >
+                  <span class="rank-num">{i + 1}</span>
+                  <span class="rank-main">
+                    <span class="rank-title" title={item.title}>{item.title}</span>
+                    <span class="rank-kind">{kindLabel(item.type)}</span>
+                  </span>
+                  <span class="rank-value">{item.rating != null ? `${fmtNumber(item.rating, 1)}★` : "—"}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <div class="panel side-panel">
+          <h2 class="panel-title">Most rewatched</h2>
+          {#if view.mostRewatched.length === 0}
+            <p class="muted text-sm">Finish a title more than once in this period to see it here.</p>
+          {:else}
+            <div class="rank-list">
+              {#each view.mostRewatched as item, i (item.mediaId)}
+                <button
+                  type="button"
+                  class="rank-row"
+                  onclick={() => push(`/media/${encodeURIComponent(item.mediaId)}`)}
+                >
+                  <span class="rank-num">{i + 1}</span>
+                  <span class="rank-main">
+                    <span class="rank-title" title={item.title}>{item.title}</span>
+                    <span class="rank-kind">{kindLabel(item.type)}</span>
+                  </span>
+                  <span class="rank-value">{item.count}×</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
 
       <div class="lower-grid">
@@ -718,125 +686,6 @@
       </div>
     </div>
     {/if}
-  {:else if timelineError}
-    <div class="panel p-5 mt-4 text-center text-[var(--danger)]">{timelineError}</div>
-  {:else if !timeline}
-    <div class="muted text-center py-10">Loading timeline…</div>
-  {:else if timeline.rows.length === 0}
-    <div class="panel p-5 mt-4 text-center muted">No activity in this period yet.</div>
-  {:else if tab === "gantt"}
-    <div class={timelineLoading ? "dim" : ""}>
-      <div class="panel chart-panel">
-        <div class="chart-head">
-          <h2 class="panel-title">Media timeline</h2>
-          <span class="muted text-sm">{timeline.rangeLabel} · {fmtDate(timeline.rangeStart)} – {fmtDate(timeline.rangeEnd)}</span>
-        </div>
-        <p class="muted text-xs chart-hint">
-          Bars span each run's start to finish (or today for active titles); dots are progress events.
-        </p>
-        <div class="gantt-scroll">
-          <div class="gantt">
-            <div class="gantt-header">
-              <div class="gantt-label-col"></div>
-              <div class="gantt-track-col gantt-track-head">
-                {#each timelineTicks as t}
-                  <span
-                    class="gantt-tick"
-                    style={`left:${t.pos}%;transform:translateX(${t.pos === 0 ? "0" : t.pos === 100 ? "-100%" : "-50%"})`}
-                  >
-                    {t.label}
-                  </span>
-                {/each}
-              </div>
-            </div>
-            {#each ganttBars as bar (bar.key)}
-              <div class="gantt-row">
-                <div class="gantt-label-col">
-                  <span class="gantt-title" title={bar.title}>{bar.title}</span>
-                  {#if bar.rewatch}<span class="gantt-badge">↻ {bar.number}</span>{/if}
-                  <span class="gantt-kind">{kindLabel(bar.kind)}</span>
-                </div>
-                <div class="gantt-track-col">
-                  <div
-                    class="gantt-bar"
-                    style={`left:${bar.left}%;width:${bar.width}%;background:${bar.color}`}
-                    title={bar.tooltip}
-                  ></div>
-                  {#each bar.dots as d (d.key)}
-                    <span
-                      class={d.kind === "finished" ? "gantt-dot finished" : "gantt-dot"}
-                      style={`left:${d.pos}%`}
-                      title={d.title}
-                    ></span>
-                  {/each}
-                </div>
-              </div>
-            {/each}
-          </div>
-        </div>
-      </div>
-    </div>
-  {:else}
-    <div class={timelineLoading ? "dim" : ""}>
-      <div class="panel chart-panel">
-        <div class="chart-head">
-          <h2 class="panel-title">Progress over time</h2>
-          <span class="muted text-sm">{timeline.rangeLabel}</span>
-        </div>
-        {#if visibleLines.length === 0}
-          <div class="chart-empty muted">No titles with a known total and progress in this period yet.</div>
-        {:else}
-          <svg class="line-chart" viewBox={`0 0 ${SVG_W} ${SVG_H}`} role="img" aria-label="Progress over time">
-            {#each [0, 25, 50, 75, 100] as pct}
-              <line x1={PAD_L} x2={SVG_W - PAD_R} y1={chartY(pct)} y2={chartY(pct)} class="grid-line" />
-              <text x={PAD_L - 8} y={chartY(pct) + 3} text-anchor="end" class="axis-label">{pct}%</text>
-            {/each}
-            {#each timelineTicks as t}
-              <line
-                x1={PAD_L + (t.pos / 100) * CHART_W}
-                x2={PAD_L + (t.pos / 100) * CHART_W}
-                y1={PAD_T}
-                y2={PAD_T + CHART_H}
-                class="grid-line vertical"
-              />
-              <text
-                x={PAD_L + (t.pos / 100) * CHART_W}
-                y={PAD_T + CHART_H + 18}
-                text-anchor={t.pos === 0 ? "start" : t.pos === 100 ? "end" : "middle"}
-                class="axis-label"
-              >
-                {t.label}
-              </text>
-            {/each}
-            {#each visibleLines as s (s.key)}
-              <path d={s.path} fill="none" stroke={s.color} stroke-width="2" class="series-line" />
-              {#each s.circles as c (c.key)}
-                <circle cx={c.x} cy={c.y} r="2.6" fill={s.color} class="series-dot">
-                  <title>{c.tip}</title>
-                </circle>
-              {/each}
-            {/each}
-          </svg>
-          {#if lineSeries.length > visibleLines.length}
-            <p class="muted text-xs mt-2">
-              Showing the {visibleLines.length} most recently active of {lineSeries.length} titles.
-            </p>
-          {/if}
-          <div class="line-legend">
-            {#each visibleLines as s (s.key)}
-              <div class="legend-row">
-                <span class="legend-swatch" style={`background:${s.color}`}></span>
-                <span class="legend-title" title={s.title}>{s.title}</span>
-                {#if s.rewatch}<span class="gantt-badge">↻ {s.number}</span>{/if}
-                <span class="muted text-xs">{kindLabel(s.kind)}</span>
-                <span class="legend-pct">{Math.round(s.lastPercent)}%</span>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    </div>
-  {/if}
 </div>
 
 <style>
@@ -904,6 +753,156 @@
     color: var(--muted);
     font-size: 11.5px;
     margin-top: 0.25rem;
+  }
+  .stat-delta {
+    margin-top: 0.45rem;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--muted);
+    line-height: 1.3;
+  }
+  .stat-delta.up {
+    color: var(--teal);
+  }
+  .stat-delta.down {
+    color: var(--danger);
+  }
+  .heatmap-panel,
+  .insights-panel {
+    margin-top: 0.9rem;
+    padding: 1.1rem 1.15rem 0.95rem;
+  }
+  .heatmap-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.9rem;
+  }
+  .heatmap-scroll {
+    overflow-x: auto;
+    padding-bottom: 0.25rem;
+  }
+  .heatmap-grid {
+    display: flex;
+    gap: 3px;
+    width: max-content;
+  }
+  .heat-week {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .heat-cell {
+    width: 11px;
+    height: 11px;
+    border-radius: 3px;
+    background: #202630;
+  }
+  .heat-cell.blank {
+    background: transparent;
+  }
+  .heat-cell.l0 {
+    background: #202630;
+  }
+  .heat-cell.l1 {
+    background: rgba(var(--accent-rgb), 0.28);
+  }
+  .heat-cell.l2 {
+    background: rgba(var(--accent-rgb), 0.52);
+  }
+  .heat-cell.l3 {
+    background: rgba(var(--accent-rgb), 0.76);
+  }
+  .heat-cell.l4 {
+    background: var(--accent);
+  }
+  .heatmap-legend {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    margin-top: 0.65rem;
+  }
+  .heatmap-legend .heat-cell {
+    width: 10px;
+    height: 10px;
+  }
+  .insight-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 0.75rem;
+  }
+  .insight {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .insight-num {
+    color: var(--accent);
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+  .rank-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+  .rank-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.45rem 0.35rem;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    transition: background 0.15s ease;
+  }
+  .rank-row:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+  .rank-num {
+    width: 18px;
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--dim);
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .rank-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .rank-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 550;
+  }
+  .rank-kind {
+    font-size: 10px;
+    color: var(--muted);
+  }
+  .rank-value {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--accent-soft);
+    font-variant-numeric: tabular-nums;
   }
   .mini-facts {
     display: flex;
@@ -1171,196 +1170,5 @@
   .goal-del:hover {
     color: var(--danger);
     background: rgba(248, 113, 113, 0.1);
-  }
-  .view-tabs {
-    display: inline-flex;
-    gap: 0.25rem;
-    padding: 0.25rem;
-    margin-top: 1rem;
-    border-radius: 999px;
-    background: var(--panel);
-  }
-  .view-tab {
-    background: transparent;
-    border: 0;
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 600;
-    padding: 0.4rem 0.85rem;
-    border-radius: 999px;
-  }
-  .view-tab.active {
-    background: rgba(var(--accent-rgb), 0.16);
-    color: var(--accent-soft);
-  }
-  .chart-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.35rem;
-  }
-  .chart-head .panel-title {
-    margin: 0;
-  }
-  .chart-hint {
-    margin: 0 0 0.8rem;
-  }
-  .gantt-scroll {
-    overflow-x: auto;
-    padding-bottom: 0.25rem;
-  }
-  .gantt {
-    min-width: 640px;
-  }
-  .gantt-header,
-  .gantt-row {
-    display: flex;
-    align-items: stretch;
-  }
-  .gantt-header {
-    height: 24px;
-  }
-  .gantt-row {
-    min-height: 36px;
-    border-top: 1px solid rgba(255, 255, 255, 0.05);
-  }
-  .gantt-label-col {
-    width: 176px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding-right: 0.55rem;
-    overflow: hidden;
-    font-size: 12px;
-  }
-  .gantt-title {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .gantt-badge {
-    flex-shrink: 0;
-    font-size: 9.5px;
-    font-weight: 700;
-    color: var(--accent);
-    background: rgba(var(--accent-rgb), 0.13);
-    border-radius: 999px;
-    padding: 0.05rem 0.38rem;
-  }
-  .gantt-kind {
-    flex-shrink: 0;
-    font-size: 10px;
-    color: var(--dim);
-  }
-  .gantt-track-col {
-    position: relative;
-    flex: 1;
-    min-width: 0;
-    background-image: linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
-    background-size: 25% 100%;
-  }
-  .gantt-track-head {
-    background-image: none;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-  }
-  .gantt-tick {
-    position: absolute;
-    top: 4px;
-    font-size: 10px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .gantt-bar {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
-    height: 14px;
-    border-radius: 5px;
-    opacity: 0.78;
-  }
-  .gantt-dot {
-    position: absolute;
-    top: 50%;
-    width: 7px;
-    height: 7px;
-    margin-left: -3.5px;
-    margin-top: -3.5px;
-    border-radius: 999px;
-    background: #e8edf2;
-    border: 1.5px solid #10151d;
-    z-index: 2;
-  }
-  .gantt-dot.finished {
-    background: #34d399;
-  }
-  .line-chart {
-    display: block;
-    width: 100%;
-    height: auto;
-    margin-top: 0.4rem;
-  }
-  .grid-line {
-    stroke: rgba(255, 255, 255, 0.07);
-    stroke-width: 1;
-    vector-effect: non-scaling-stroke;
-  }
-  .grid-line.vertical {
-    stroke: rgba(255, 255, 255, 0.045);
-  }
-  .axis-label {
-    fill: var(--muted);
-    font-size: 10px;
-  }
-  .series-line {
-    stroke-width: 2;
-    stroke-linejoin: round;
-    stroke-linecap: round;
-    vector-effect: non-scaling-stroke;
-    opacity: 0.85;
-  }
-  .series-dot {
-    stroke: #10151d;
-    stroke-width: 1;
-    vector-effect: non-scaling-stroke;
-  }
-  .line-legend {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    margin-top: 0.75rem;
-    max-height: 190px;
-    overflow-y: auto;
-  }
-  .legend-row {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-size: 11.5px;
-    min-width: 0;
-  }
-  .legend-swatch {
-    width: 10px;
-    height: 10px;
-    border-radius: 3px;
-    flex-shrink: 0;
-  }
-  .legend-title {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .legend-pct {
-    flex-shrink: 0;
-    width: 36px;
-    text-align: right;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
   }
 </style>

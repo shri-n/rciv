@@ -36,6 +36,24 @@ pub fn entry_tags(conn: &Connection, entry_id: &str) -> Result<Vec<String>, Stri
         .map_err(|e| e.to_string())
 }
 
+/// Every personal tag currently attached to at least one active library entry.
+pub fn list_personal_tags(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT t.name FROM tags t
+             JOIN entry_tags et ON et.tag_id = t.id AND et.deleted_at IS NULL
+             JOIN entries e ON e.id = et.entry_id AND e.deleted_at IS NULL
+             WHERE t.deleted_at IS NULL
+             ORDER BY t.name COLLATE NOCASE ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
+}
+
 fn ensure_tag(conn: &Connection, name: &str, now: i64) -> Result<String, String> {
     let existing: Option<(String, Option<i64>)> = conn
         .query_row(

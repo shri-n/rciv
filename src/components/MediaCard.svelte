@@ -5,19 +5,24 @@
   import Poster from "./Poster.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
-  let { card, layout = "grid" }: { card: Card; layout?: "grid" | "list" } = $props();
+  let {
+    card,
+    layout = "grid",
+    onopen,
+  }: { card: Card; layout?: "grid" | "list"; onopen?: (card: Card) => void } = $props();
 
   const statusText = $derived(
     card.status === "active" ? card.progressLabel : statusLabel(card.status),
   );
 
   function open() {
+    onopen?.(card);
     push(`/media/${encodeURIComponent(card.id)}`);
   }
 </script>
 
 {#if layout === "grid"}
-  <button type="button" class="card-grid group" onclick={open} title={card.title}>
+  <button type="button" class="card-grid group" data-media-id={card.id} onclick={open} title={card.title}>
     <div class="poster-wrap">
       {#if card.type === "collection"}
         <span class="stack-layer deep" aria-hidden="true"></span>
@@ -55,7 +60,7 @@
     </div>
   </button>
 {:else}
-  <button type="button" class="card-list group" onclick={open} title={card.title}>
+  <button type="button" class="card-list group" data-media-id={card.id} onclick={open} title={card.title}>
     <Poster cover={card.cover} title={card.title} type={card.type} class="rounded-xl w-[52px] h-[74px]" />
     <div class="min-w-0 flex-1 text-left">
       <div class="flex items-center gap-2">

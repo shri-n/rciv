@@ -3,12 +3,19 @@
   import { api, errorMessage, type DiaryItem } from "$lib/api";
   import { eventDetail, eventTitle, fmtDay, fmtWeekday, kindLabel, monthKey, monthLabel, rewatchLabel } from "$lib/format";
   import { toastError } from "$lib/toast.svelte";
+  import { diaryState } from "$lib/diaryState.svelte";
+  import {
+    currentListScrollTop,
+    rememberListPosition,
+    restoreListScroll,
+    takeListPosition,
+  } from "$lib/listScroll";
   import Stars from "$components/Stars.svelte";
   import Poster from "$components/Poster.svelte";
   import Icon from "$components/Icon.svelte";
 
   const PAGE_SIZE = 50;
-  let includeProgress = $state(false);
+  let includeProgress = $state(diaryState.includeProgress);
   let items = $state<DiaryItem[]>([]);
   let total = $state(0);
   let loading = $state(true);
@@ -16,20 +23,39 @@
   let error = $state<string | null>(null);
   let revealed = $state<Record<string, boolean>>({});
   let loadEpoch = 0;
+  let rootEl = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    diaryState.includeProgress = includeProgress;
+  });
+
+  function filterSignature(): string {
+    return JSON.stringify({ includeProgress });
+  }
+
+  const initialRestore = takeListPosition("diary", filterSignature());
+  let restoreHandled = false;
 
   $effect(() => {
     const withProgress = includeProgress;
+    let restore = null;
+    if (!restoreHandled && initialRestore && initialRestore.filterSig === filterSignature()) {
+      restore = initialRestore;
+    }
+    restoreHandled = true;
+    const limit = restore ? Math.max(PAGE_SIZE, restore.count) : PAGE_SIZE;
     const epoch = ++loadEpoch;
     let cancelled = false;
     loading = true;
     loadingMore = false;
     api
-      .diaryPage(withProgress, PAGE_SIZE, 0)
+      .diaryPage(withProgress, limit, 0)
       .then((res) => {
         if (cancelled || epoch !== loadEpoch) return;
         items = res.items;
         total = res.total;
         error = null;
+        if (restore) void restoreListScroll(rootEl, "data-diary-id", restore);
       })
       .catch((e) => {
         if (cancelled || epoch !== loadEpoch) return;
@@ -74,6 +100,13 @@
   });
 
   function open(it: DiaryItem) {
+    rememberListPosition({
+      route: "diary",
+      filterSig: filterSignature(),
+      itemId: it.id,
+      scrollTop: currentListScrollTop(),
+      count: items.length,
+    });
     push(`/media/${encodeURIComponent(it.mediaId)}`);
   }
 
@@ -94,7 +127,7 @@
   }
 </script>
 
-<div class="fade-up diary-page">
+<div class="fade-up diary-page" bind:this={rootEl}>
   <div class="diary-head">
     <h1 class="page-title">Diary</h1>
     <button type="button" class={includeProgress ? "chip active" : "chip"} onclick={() => (includeProgress = !includeProgress)}>
@@ -122,7 +155,7 @@
           <h2 class="month-heading">{group.label}</h2>
           <div class="panel diary-panel">
             {#each group.items as it (it.id)}
-              <div class="d-item">
+              <div class="d-item" data-diary-id={it.id}>
                 <div class="d-date" aria-label={new Date(it.at).toDateString()}>
                   <span class="d-day">{fmtDay(it.at)}</span>
                   <span class="d-wd">{fmtWeekday(it.at)}</span>

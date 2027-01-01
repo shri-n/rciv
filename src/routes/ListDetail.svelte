@@ -80,7 +80,7 @@
         if (!cancelled) loading = false;
       });
     api
-      .library({ kind: null, status: null, favorite: null, q: null, sort: "title", list: null, tag: null, metaTag: null, metaTagKind: null })
+      .library({ kind: null, status: null, favorite: null, q: null, sort: "title", list: null, collectionId: null, tag: null, metaTag: null, metaTagKind: null })
       .then((res) => {
         if (!cancelled) libraryCards = res;
       })

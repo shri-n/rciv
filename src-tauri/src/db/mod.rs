@@ -1,5 +1,4 @@
 pub mod export;
-pub mod legacy;
 pub mod library;
 pub mod links;
 pub mod lists;
@@ -21,6 +20,8 @@ static MIGRATIONS: &[M] = &[
     M::up(include_str!("../../migrations/003_list_pinned.sql")),
     M::up(include_str!("../../migrations/004_media_tags.sql")),
     M::up(include_str!("../../migrations/005_sessions_created_at.sql")),
+    M::up(include_str!("../../migrations/006_events_created_at.sql")),
+    M::up(include_str!("../../migrations/007_event_finish_creation_order.sql")),
 ];
 
 /// Schema version sent with sync requests. Both devices must run the same migrations.

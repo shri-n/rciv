@@ -58,6 +58,8 @@ pub struct LibraryFilter {
     /// title | added | rating | year | progress | finished
     pub sort: Option<String>,
     pub list: Option<String>,
+    /// only cards inside this collection (and nested collections)
+    pub collection_id: Option<String>,
     /// personal tag filter
     pub tag: Option<String>,
     /// imported metadata tag filter (kept separate from personal tags)
@@ -82,8 +84,6 @@ pub struct SearchHit {
     pub genres: Vec<String>,
     pub external_rating: Option<f64>,
     pub in_library: bool,
-    /// When a legacy/manual library row is matched by title/year, this is its media id.
-    pub library_media_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -334,6 +334,36 @@ pub struct MonthStat {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct DayActivity {
+    /// Local calendar day in YYYY-MM-DD form.
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleStat {
+    pub media_id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub count: i64,
+    pub rating: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodComparison {
+    pub range_label: String,
+    pub finished: i64,
+    pub avg_rating: Option<f64>,
+    pub time_hours: f64,
+    pub pages: i64,
+    pub episodes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct RatingBucket {
     pub stars: i64,
     pub count: i64,
@@ -410,6 +440,14 @@ pub struct StatsView {
     pub genre_ratings: Vec<GenreRating>,
     /// Finished items by release decade, oldest first
     pub decades: Vec<GenreCount>,
+    /// Daily finish counts for the selected range (capped to the last year)
+    pub activity: Vec<DayActivity>,
+    /// Highest-rated finished titles in range, best first
+    pub top_rated: Vec<TitleStat>,
+    /// Titles finished more than once in range, most repeats first
+    pub most_rewatched: Vec<TitleStat>,
+    /// Same-length period immediately before the selected range
+    pub previous: Option<PeriodComparison>,
     /// Rewatches finished in range
     pub rewatches: i64,
     /// Favorited items finished in range
@@ -577,26 +615,4 @@ pub struct SyncOutcome {
     pub merged: i64,
     pub last_local_at: i64,
     pub last_peer_at: i64,
-}
-
-/// Result of the one-time legacy MediaVault import.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LegacyImportSummary {
-    pub imported: i64,
-    pub skipped: i64,
-    pub seasons: i64,
-    pub sessions: i64,
-    pub events: i64,
-}
-
-/// Result of matching imported legacy rows to real API source ids.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LegacyRepairSummary {
-    pub total: i64,
-    pub matched: i64,
-    pub unmatched: i64,
-    pub skipped: i64,
-    pub failed: i64,
 }

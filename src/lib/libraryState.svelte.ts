@@ -7,6 +7,7 @@ export const libraryState = $state({
   view: "grid" as "grid" | "list",
   favOnly: false,
   q: "",
+  collectionId: null as string | null,
   metaTag: null as string | null,
   metaTagKind: null as string | null,
   personalTag: null as string | null,

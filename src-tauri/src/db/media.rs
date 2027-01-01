@@ -467,121 +467,18 @@ fn insert_season(
     Ok(())
 }
 
-/// Find an existing library entry for an imported/manual row with the same title, kind and
-/// (when both have one) year. Legacy imports have no API source ids, so this keeps search from
-/// claiming a title is not in the library.
-fn fallback_title_tokens(raw: &str) -> Vec<String> {
-    let normalized = raw
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>();
-    let mut tokens: Vec<String> = normalized
-        .split_whitespace()
-        .map(String::from)
-        .collect();
-    if tokens.first().map(String::as_str) == Some("the") && tokens.len() > 1 {
-        tokens.remove(0);
-    }
-    tokens
-}
-
-fn tokens_subsequence(needle: &[String], haystack: &[String]) -> bool {
-    let mut pos = 0usize;
-    for wanted in needle {
-        let Some(found) = haystack[pos..].iter().position(|t| t == wanted) else {
-            return false;
-        };
-        pos += found + 1;
-    }
-    true
-}
-
-fn tokens_match(cand: &[String], old: &[String]) -> bool {
-    if cand.is_empty() || old.is_empty() {
-        return false;
-    }
-    if cand == old {
-        return true;
-    }
-    let shorter_len = cand.len().min(old.len());
-    if cand[..shorter_len] == old[..shorter_len] {
-        return true;
-    }
-    if cand.len() >= old.len() && cand[cand.len() - old.len()..] == old[..] {
-        return true;
-    }
-    if old.len() >= cand.len() && old[old.len() - cand.len()..] == cand[..] {
-        return true;
-    }
-    tokens_subsequence(cand, old) || tokens_subsequence(old, cand)
-}
-
-fn fallback_title_matches(candidate: &str, existing: &str) -> bool {
-    let cand = fallback_title_tokens(candidate);
-    let old = fallback_title_tokens(existing);
-    if cand.is_empty() || old.is_empty() {
-        return false;
-    }
-    if cand.concat() == old.concat() {
-        return true;
-    }
-    tokens_match(&cand, &old)
-}
-
-fn matching_custom_library_id(
-    conn: &Connection,
-    kind: &str,
-    title: &str,
-    year: Option<i64>,
-) -> Result<Option<String>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT m.id, m.title
-             FROM entries e JOIN media m ON m.id = e.media_id
-             WHERE e.deleted_at IS NULL AND m.deleted_at IS NULL
-               AND m.source = 'custom' AND m.type = ?1
-               AND (?2 IS NULL OR m.year IS NULL OR ABS(m.year - ?2) <= 1)
-             ORDER BY CASE WHEN m.year = ?2 THEN 0 ELSE 1 END, m.id ASC",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![kind, year], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?;
-    for row in rows {
-        let (id, existing_title) = row.map_err(|e| e.to_string())?;
-        if fallback_title_matches(title, &existing_title) {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
-}
-
 /// Cache search results in `media` and return hits annotated with library membership.
 pub fn cache_search(conn: &Connection, drafts: &[SearchDraft]) -> Result<Vec<SearchHit>, String> {
     let mut out = Vec::new();
     for d in drafts {
         let row = upsert_draft(conn, d)?;
-        let canonical_in_library: bool = conn
+        let in_library: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM entries WHERE media_id = ?1 AND deleted_at IS NULL)",
                 [&row.id],
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
-        let matched_custom = if canonical_in_library {
-            None
-        } else {
-            matching_custom_library_id(conn, &row.kind, &row.title, row.year)?
-        };
-        let in_library = canonical_in_library || matched_custom.is_some();
-        let library_media_id = if canonical_in_library {
-            Some(row.id.clone())
-        } else {
-            matched_custom
-        };
         let data = row.data();
         out.push(SearchHit {
             media_id: row.id,
@@ -597,7 +494,6 @@ pub fn cache_search(conn: &Connection, drafts: &[SearchDraft]) -> Result<Vec<Sea
             genres: data.genres,
             external_rating: data.external_rating,
             in_library,
-            library_media_id,
         });
     }
     Ok(out)

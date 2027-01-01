@@ -1,7 +1,7 @@
 # AGENTS.md — working on rciv
 
-Read `README.md` for how to run/test and `design.md` for the architecture and roadmap.
-This file is the short list of rules that are easy to get wrong.
+Read `README.md` for what the app does, `docs/DEVELOPMENT.md` for how to run/test and `design.md`
+for the architecture and roadmap. This file is the short list of rules that are easy to get wrong.
 
 ## Architecture invariants
 
@@ -77,7 +77,8 @@ npm run build                       # vite production build, clean
 
 - Demo data: `RCIV_DEMO=1 npm run tauri dev` (debug only, seeds only when the library has 0 entries).
   Don't commit generated databases, `dist/`, `src-tauri/target/`, `src-tauri/gen/`.
-- If you change behaviour or commands, update `README.md` alongside the code.
+- If you change behaviour or commands, update the relevant docs (`README.md`, `docs/FEATURES.md`,
+  `docs/BUILDING.md`, `docs/DEVELOPMENT.md`, `docs/SYNC.md`) alongside the code.
 
 ## Deliberately deferred
 

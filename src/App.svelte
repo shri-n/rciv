@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import Router, { push, router } from "svelte-spa-router";
   import { routes } from "./routes";
   import ToastHost from "./components/ToastHost.svelte";
   import Icon from "./components/Icon.svelte";
   import { trackRoute } from "$lib/nav.svelte";
+  import { clearListPosition } from "$lib/listScroll";
   import { syncStore, startSyncEvents, refreshSyncInfo } from "$lib/sync.svelte";
   import { fmtDate } from "$lib/format";
 
@@ -11,6 +13,7 @@
   let searchKind = $state("all");
   let searchInput = $state<HTMLInputElement | null>(null);
   let mainEl = $state<HTMLElement | null>(null);
+  let mobileSearchOpen = $state(false);
   const path = $derived(router.location);
 
   $effect(() => {
@@ -76,11 +79,22 @@
     searchKind = params.get("kind") ?? "all";
   });
 
+  async function toggleMobileSearch() {
+    mobileSearchOpen = !mobileSearchOpen;
+    if (mobileSearchOpen) {
+      await tick();
+      searchInput?.focus();
+    }
+  }
+
   function onWindowKey(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      searchInput?.focus();
-      searchInput?.select();
+      mobileSearchOpen = true;
+      void tick().then(() => {
+        searchInput?.focus();
+        searchInput?.select();
+      });
     }
   }
 
@@ -91,7 +105,10 @@
 
   $effect(() => {
     // scroll to top on navigation
-    void path;
+    const loc = path;
+    if (loc !== "/library" && loc !== "/diary" && !loc.startsWith("/media/")) {
+      clearListPosition();
+    }
     if (mainEl) mainEl.scrollTop = 0;
   });
 
@@ -153,7 +170,7 @@
       >
         <Icon name="settings" size={19} />
       </button>
-      <div class="search-area">
+      <div class={mobileSearchOpen ? "search-area open" : "search-area"}>
         <form class="search-form" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
           <Icon name="search" size={19} class="absolute left-[13px] text-[var(--muted)] pointer-events-none" />
           <input
@@ -198,6 +215,16 @@
           <span>{item.label}</span>
         </button>
       {/each}
+      <button
+        type="button"
+        class={mobileSearchOpen || isActive("/search") ? "bnav-item active" : "bnav-item"}
+        aria-label="Search"
+        aria-expanded={mobileSearchOpen}
+        onclick={toggleMobileSearch}
+      >
+        <Icon name="search" size={21} />
+        <span>Search</span>
+      </button>
     </nav>
   </div>
 
@@ -473,12 +500,16 @@
       margin-left: auto;
     }
     .search-area {
+      display: none;
       order: 3;
       flex: 1 0 100%;
       flex-direction: column;
       align-items: stretch;
       flex-wrap: nowrap;
       gap: 0.5rem;
+    }
+    .search-area.open {
+      display: flex;
     }
     .search-form {
       flex: 1 1 auto;

@@ -2,6 +2,7 @@
   import Icon from "$components/Icon.svelte";
 
   export type SearchOption = { value: string; label: string; hint?: string };
+  export type SearchChoice = SearchOption & { created?: boolean; text?: string };
 
   let {
     value = $bindable(""),
@@ -9,12 +10,18 @@
     placeholder = "Search…",
     ariaLabel = "Search options",
     class: className = "",
+    creatable = false,
+    createPrefix = "Create",
+    onchoose,
   }: {
     value?: string;
     options: SearchOption[];
     placeholder?: string;
     ariaLabel?: string;
     class?: string;
+    creatable?: boolean;
+    createPrefix?: string;
+    onchoose?: (choice: SearchChoice) => void;
   } = $props();
 
   const listId = $props.id();
@@ -28,13 +35,32 @@
 
   const selected = $derived(options.find((o) => o.value === value) ?? null);
 
-  const filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
+  const filtered = $derived.by((): SearchChoice[] => {
+    const raw = query.trim();
+    const q = raw.toLowerCase();
     // While the field still displays the selected title, offer every choice.
-    if (!q || q === (selected?.label.toLowerCase() ?? "")) return options;
-    return options.filter(
-      (o) => o.label.toLowerCase().includes(q) || (o.hint ?? "").toLowerCase().includes(q),
-    );
+    const list: SearchChoice[] =
+      !q || q === (selected?.label.toLowerCase() ?? "")
+        ? [...options]
+        : options.filter(
+            (o) => o.label.toLowerCase().includes(q) || (o.hint ?? "").toLowerCase().includes(q),
+          );
+    if (
+      creatable &&
+      raw &&
+      !options.some(
+        (o) => o.label.trim().toLowerCase() === q || o.value.toLowerCase() === q,
+      )
+    ) {
+      list.push({
+        value: `__create__:${raw}`,
+        label: `${createPrefix} “${raw}”`,
+        hint: "New",
+        created: true,
+        text: raw,
+      });
+    }
+    return list;
   });
 
   // Keep the closed field showing the selected title.
@@ -65,12 +91,13 @@
     query = selected?.label ?? "";
   }
 
-  function choose(option: SearchOption) {
+  function choose(option: SearchChoice) {
     value = option.value;
     open = false;
     activeIndex = -1;
-    query = option.label;
+    query = option.created ? "" : option.label;
     input?.blur();
+    onchoose?.(option);
   }
 
   function openList() {
@@ -158,7 +185,7 @@
       onfocus={onFocus}
       onkeydown={onKeydown}
     />
-    <button type="button" class="toggle" tabindex="-1" aria-label="Toggle options" onclick={toggle}>
+    <button type="button" class="select-toggle" tabindex="-1" aria-label="Toggle options" onclick={toggle}>
       <Icon name="chevron-down" size={15} />
     </button>
   </div>
@@ -205,7 +232,7 @@
     padding: 0.55rem 2.1rem 0.55rem 0.8rem;
     font-size: 12.5px;
   }
-  .toggle {
+  .select-toggle {
     position: absolute;
     right: 0.3rem;
     top: 50%;
@@ -215,13 +242,14 @@
     justify-content: center;
     width: 28px;
     height: 28px;
+    padding: 0;
     border: 0;
     border-radius: 8px;
     background: transparent;
     color: var(--muted);
     cursor: pointer;
   }
-  .toggle:hover {
+  .select-toggle:hover {
     color: var(--text);
     background: rgba(255, 255, 255, 0.05);
   }

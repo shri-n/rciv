@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { push } from "svelte-spa-router";
   import {
     api,
@@ -47,6 +48,7 @@
   let tab = $state<"about" | "journey" | "review" | "children">("about");
   let busy = $state(false);
   let confirmRemove = $state(false);
+  let heroActionsEl = $state<HTMLElement | null>(null);
   let memberOf = $state<CollectionLink[]>([]);
   let memberLoading = $state(false);
   let revealed = $state<Record<string, boolean>>({});
@@ -519,6 +521,108 @@
     }
   }
 
+  // Edit/delete progress events from the timeline.
+  let progressEditOpen = $state(false);
+  let progressEditId = $state("");
+  let progressEditValue = $state(0);
+  let progressEditDate = $state(todayInput());
+  let progressEditTitle = $state("");
+  let progressEditLabel = $state("Progress");
+  let progressEditBusy = $state(false);
+  let eventDeleteBusy = $state<string | null>(null);
+  let eventConfirmId = $state<string | null>(null);
+
+  let noteEditOpen = $state(false);
+  let noteEditId = $state("");
+  let noteEditText = $state("");
+  let noteEditDate = $state(todayInput());
+  let noteEditBusy = $state(false);
+
+  function openNoteEdit(ev: EventInfo) {
+    noteEditId = ev.id;
+    noteEditText = ev.note ?? "";
+    noteEditDate = toDateInput(ev.at);
+    noteEditOpen = true;
+  }
+
+  async function saveNoteEdit() {
+    if (!noteEditId || noteEditBusy) return;
+    const text = noteEditText.trim();
+    if (!text) {
+      toast("The note is empty.", "error");
+      return;
+    }
+    const at = fromDateInput(noteEditDate);
+    if (at == null) {
+      toast("Choose a valid date.", "error");
+      return;
+    }
+    noteEditBusy = true;
+    try {
+      await api.updateNoteEvent(noteEditId, text, at);
+      noteEditOpen = false;
+      toast("Note updated", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      noteEditBusy = false;
+    }
+  }
+
+  function openProgressEdit(ev: EventInfo) {
+    progressEditId = ev.id;
+    progressEditValue = ev.value ?? 0;
+    progressEditDate = toDateInput(ev.at);
+    progressEditTitle = eventTitle({ type: ev.type });
+    progressEditLabel = ev.season != null
+      ? `Season ${ev.season} progress${ev.unit ? ` (${ev.unit})` : ""}`
+      : `Progress${ev.unit ? ` (${ev.unit})` : ""}`;
+    progressEditOpen = true;
+  }
+
+  async function saveProgressEdit() {
+    if (!progressEditId || progressEditBusy) return;
+    if (!Number.isFinite(progressEditValue) || progressEditValue < 0) {
+      toast("Enter a valid progress value.", "error");
+      return;
+    }
+    const at = fromDateInput(progressEditDate);
+    if (at == null) {
+      toast("Choose a valid date.", "error");
+      return;
+    }
+    progressEditBusy = true;
+    try {
+      await api.updateProgressEvent(progressEditId, Math.floor(progressEditValue), at);
+      progressEditOpen = false;
+      toast("Progress updated", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      progressEditBusy = false;
+    }
+  }
+
+  async function removeEvent(ev: EventInfo) {
+    if (eventDeleteBusy) return;
+    eventDeleteBusy = ev.id;
+    try {
+      await api.deleteEvent(ev.id);
+      eventConfirmId = null;
+      toast("Event deleted", "success");
+      await reload();
+    } catch (e) {
+      toastError(e);
+      await reload();
+    } finally {
+      eventDeleteBusy = null;
+    }
+  }
+
   // --- edit metadata ---------------------------------------------------------
   let editOpen = $state(false);
   let editBusy = $state(false);
@@ -627,12 +731,23 @@
     }
   }
 
+  type PickerChoice = { value: string; label: string; created?: boolean; text?: string };
+
   // --- collections & children ------------------------------------------------
   let collectionsOpen = $state(false);
   let collectionLinks = $state<CollectionLink[]>([]);
-  let newCollectionName = $state("");
+  let collectionSelect = $state("");
   let collectionBusy = $state<string | null>(null);
   let newCollectionBusy = $state(false);
+
+  const collectionOptions = $derived(
+    collectionLinks.map((link) => ({
+      value: link.id,
+      label: link.name,
+      hint: link.contains ? "Added" : `${link.done}/${link.total}`,
+    })),
+  );
+  const attachedCollections = $derived(collectionLinks.filter((link) => link.contains));
 
   let libraryCards = $state<Card[]>([]);
   let cardsLoadedFor = "";
@@ -684,6 +799,7 @@
         q: null,
         sort: "title",
         list: null,
+        collectionId: null,
         tag: null,
         metaTag: null,
         metaTagKind: null,
@@ -716,6 +832,7 @@
     collectionsOpen = !collectionsOpen;
     listsOpen = false;
     tagsOpen = false;
+    collectionSelect = "";
     if (collectionsOpen) await loadCollectionLinks();
   }
 
@@ -739,15 +856,27 @@
     }
   }
 
-  async function createCollection() {
-    const name = newCollectionName.trim();
-    if (!name || newCollectionBusy) return;
+  async function handleCollectionChoice(choice: PickerChoice) {
+    collectionSelect = "";
+    if (choice.created) {
+      const name = (choice.text ?? "").split(/\s+/).filter(Boolean).join(" ");
+      if (name) await createCollection(name);
+      return;
+    }
+    const link = collectionLinks.find((l) => l.id === choice.value);
+    if (!link || link.contains) return;
+    await toggleCollection(link);
+  }
+
+  async function createCollection(name: string) {
+    const trimmedName = name.trim();
+    if (!trimmedName || newCollectionBusy) return;
     newCollectionBusy = true;
     try {
-      const cid = await api.createCollectionWithChild(name, mediaId);
-      newCollectionName = "";
+      const cid = await api.createCollectionWithChild(trimmedName, mediaId);
+      collectionSelect = "";
       collectionsOpen = false;
-      toast(`Added to new collection “${name}”`, "success");
+      toast(`Added to new collection “${trimmedName}”`, "success");
       push(`/media/${encodeURIComponent(cid)}`);
     } catch (e) {
       toastError(e);
@@ -952,13 +1081,46 @@
 
   // --- personal tags --------------------------------------------------------
   let tagsOpen = $state(false);
-  let newTag = $state("");
+  let tagSelect = $state("");
   let tagBusy = $state(false);
+  let allPersonalTags = $state<string[]>([]);
 
-  function toggleTags() {
+  const personalTagOptions = $derived.by(() => {
+    const current = new Set((d?.personalTags ?? []).map((t) => t.toLowerCase()));
+    const byKey = new Map<string, string>();
+    for (const t of allPersonalTags) byKey.set(t.toLowerCase(), t);
+    for (const t of d?.personalTags ?? []) {
+      if (!byKey.has(t.toLowerCase())) byKey.set(t.toLowerCase(), t);
+    }
+    return [...byKey.values()]
+      .sort((a, b) => a.localeCompare(b))
+      .map((t) => ({
+        value: t,
+        label: t,
+        hint: current.has(t.toLowerCase()) ? "Added" : undefined,
+      }));
+  });
+
+  async function loadPersonalTags() {
+    try {
+      allPersonalTags = await api.listPersonalTags();
+    } catch {
+      // the picker still works with tags already on this media
+    }
+  }
+
+  async function toggleTags(scrollToActions = false) {
     tagsOpen = !tagsOpen;
     listsOpen = false;
     collectionsOpen = false;
+    tagSelect = "";
+    if (tagsOpen) {
+      void loadPersonalTags();
+      if (scrollToActions) {
+        await tick();
+        heroActionsEl?.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+    }
   }
 
   function openPersonalTag(name: string) {
@@ -973,6 +1135,7 @@
     try {
       const saved = await api.setEntryTags(mediaId, next);
       if (d) d = { ...d, personalTags: saved };
+      await loadPersonalTags();
     } catch (e) {
       toastError(e);
     } finally {
@@ -980,18 +1143,16 @@
     }
   }
 
-  async function addPersonalTag() {
-    const parts = newTag
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
-    if (!parts.length || !d) return;
-    const next = [...d.personalTags];
-    for (const part of parts) {
-      if (!next.some((t) => t.toLowerCase() === part.toLowerCase())) next.push(part);
-    }
-    newTag = "";
-    await savePersonalTags(next);
+  async function handleTagChoice(choice: PickerChoice) {
+    tagSelect = "";
+    if (!d) return;
+    const name = (choice.created ? (choice.text ?? "") : choice.value)
+      .split(/\s+/)
+      .filter(Boolean)
+      .join(" ");
+    if (!name) return;
+    if (d.personalTags.some((t) => t.toLowerCase() === name.toLowerCase())) return;
+    await savePersonalTags([...d.personalTags, name]);
   }
 
   async function removePersonalTag(name: string) {
@@ -1077,7 +1238,7 @@
         <h1 class="hero-title">{media.title}</h1>
         <div class="hero-meta">{heroMeta}</div>
 
-        <div class="hero-actions">
+        <div class="hero-actions" bind:this={heroActionsEl}>
           {#if entry}
             <div class="status-wrap">
               <select
@@ -1120,7 +1281,7 @@
                 <Icon name="lists" size={15} /> Collection
               </button>
             {/if}
-            <button type="button" class="chip" onclick={toggleTags} title="Add or remove personal tags">
+            <button type="button" class="chip" onclick={() => toggleTags()} title="Add or remove personal tags">
               <Icon name="bookmark" size={15} /> Tags
             </button>
             <button type="button" class="chip" onclick={openEdit} title="Edit title, poster and other details">
@@ -1159,40 +1320,39 @@
         {/if}
 
         {#if collectionsOpen && entry}
-          <div class="collection-picker panel fade-up">
-            <div class="picker-title">Collections</div>
-            {#if collectionLinks.length === 0}
-              <span class="muted text-sm">No collections yet — name one below to create it with this title inside.</span>
+          <div class="list-picker tag-picker panel fade-up">
+            <span class="muted text-sm">Collections</span>
+            {#if attachedCollections.length === 0}
+              <span class="muted text-sm">Not in any collection yet — search or create one below.</span>
             {:else}
-              <div class="picker-chips">
-                {#each collectionLinks as link (link.id)}
+              {#each attachedCollections as link (link.id)}
+                <span class="chip personal-tag-edit">
+                  {link.name}
+                  <span class="cc-count">{link.done}/{link.total}</span>
                   <button
                     type="button"
-                    class={link.contains ? "chip collection-chip active" : "chip collection-chip"}
-                    disabled={collectionBusy === link.id}
+                    class="tag-remove-btn"
                     onclick={() => toggleCollection(link)}
-                    title={link.contains ? "Click to remove from this collection" : "Click to add to this collection"}
+                    disabled={collectionBusy === link.id}
+                    aria-label={`Remove from ${link.name}`}
+                    title="Remove from collection"
                   >
-                    {#if link.contains}<Icon name="check" size={14} />{/if}
-                    {link.name}
-                    <span class="cc-count">{link.done}/{link.total}</span>
+                    <Icon name="x" size={12} />
                   </button>
-                {/each}
-              </div>
+                </span>
+              {/each}
             {/if}
-            <form class="new-collection" onsubmit={(e) => { e.preventDefault(); createCollection(); }}>
-              <input
-                class="input-dark"
-                type="text"
-                bind:value={newCollectionName}
-                placeholder="New collection name…"
-                autocomplete="off"
-                aria-label="New collection name"
+            <div class="tag-select-row">
+              <SearchableSelect
+                bind:value={collectionSelect}
+                options={collectionOptions}
+                placeholder="Search or create a collection…"
+                ariaLabel="Search or create a collection"
+                creatable
+                createPrefix="Create collection"
+                onchoose={handleCollectionChoice}
               />
-              <button type="submit" class="btn-amber" disabled={newCollectionBusy || !newCollectionName.trim()}>
-                {newCollectionBusy ? "Creating…" : "Create with this title"}
-              </button>
-            </form>
+            </div>
           </div>
         {/if}
 
@@ -1200,7 +1360,7 @@
           <div class="list-picker tag-picker panel fade-up">
             <span class="muted text-sm">Personal tags</span>
             {#if d.personalTags.length === 0}
-              <span class="muted text-sm">No personal tags yet — add one below.</span>
+              <span class="muted text-sm">No personal tags yet — search or create one below.</span>
             {:else}
               {#each d.personalTags as t (t)}
                 <span class="chip personal-tag-edit">
@@ -1218,20 +1378,17 @@
                 </span>
               {/each}
             {/if}
-            <form class="tag-add-form" onsubmit={(e) => { e.preventDefault(); addPersonalTag(); }}>
-              <input
-                class="input-dark tag-add-input"
-                type="text"
-                bind:value={newTag}
-                placeholder="Add a tag… (comma separated for several)"
-                maxlength="80"
-                autocomplete="off"
-                aria-label="New personal tag"
+            <div class="tag-select-row">
+              <SearchableSelect
+                bind:value={tagSelect}
+                options={personalTagOptions}
+                placeholder="Search or create a tag…"
+                ariaLabel="Search or create a personal tag"
+                creatable
+                createPrefix="Create tag"
+                onchoose={handleTagChoice}
               />
-              <button type="submit" class="btn-amber" disabled={tagBusy || !newTag.trim()}>
-                {tagBusy ? "Saving…" : "Add"}
-              </button>
-            </form>
+            </div>
           </div>
         {/if}
 
@@ -1304,7 +1461,7 @@
                     <button
                       type="button"
                       class="tag-chip add-tag-chip"
-                      onclick={toggleTags}
+                      onclick={() => toggleTags(true)}
                       title="Add or remove personal tags"
                     >
                       <Icon name="plus" size={11} /> {d.personalTags.length ? "Edit tags" : "Add tag"}
@@ -1436,9 +1593,41 @@
                     {/if}
                     <div class="tl-time">
                       <span>{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</span>
-                      <button type="button" class="tl-date-btn" onclick={() => openEventDate(ev)} title="Change this date">
-                        Change date
+                      <button
+                        type="button"
+                        class="tl-date-btn"
+                        onclick={() => {
+                          if (ev.type === "progress") openProgressEdit(ev);
+                          else if (ev.type === "note") openNoteEdit(ev);
+                          else openEventDate(ev);
+                        }}
+                        title="Edit this event"
+                      >
+                        Edit
                       </button>
+                      {#if eventConfirmId === ev.id}
+                        <span class="tl-confirm">Delete this event?</span>
+                        <button
+                          type="button"
+                          class="tl-date-btn danger"
+                          onclick={() => removeEvent(ev)}
+                          disabled={eventDeleteBusy === ev.id}
+                        >
+                          {eventDeleteBusy === ev.id ? "Deleting…" : "Yes"}
+                        </button>
+                        <button type="button" class="tl-date-btn" onclick={() => (eventConfirmId = null)}>
+                          No
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          class="tl-date-btn danger"
+                          onclick={() => (eventConfirmId = ev.id)}
+                          title="Delete this event"
+                        >
+                          Delete
+                        </button>
+                      {/if}
                     </div>
                   </div>
                 </div>
@@ -1911,7 +2100,7 @@
   <div class="overlay" role="presentation" onclick={() => (eventDateOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") eventDateOpen = false; }}>
     <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
       <div class="dialog-head">
-        <h3>Change date</h3>
+        <h3>Edit date</h3>
         <button type="button" class="icon-btn" aria-label="Close" onclick={() => (eventDateOpen = false)}>
           <Icon name="x" size={18} />
         </button>
@@ -1923,6 +2112,57 @@
         <button type="button" class="btn-ghost" onclick={() => (eventDateOpen = false)}>Cancel</button>
         <button type="button" class="btn-amber" onclick={saveEventDate} disabled={eventDateBusy}>
           {eventDateBusy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if progressEditOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (progressEditOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") progressEditOpen = false; }}>
+    <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Edit progress</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (progressEditOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">Update the logged value or date for this event.</p>
+      <div class="dialog-label">{progressEditTitle}</div>
+      <div class="dialog-label">{progressEditLabel}</div>
+      <input class="input-dark" type="number" min="0" bind:value={progressEditValue} />
+      <div class="dialog-label">Date</div>
+      <DateField bind:value={progressEditDate} />
+      <div class="dialog-foot">
+        <button type="button" class="btn-ghost" onclick={() => (progressEditOpen = false)}>Cancel</button>
+        <button type="button" class="btn-amber" onclick={saveProgressEdit} disabled={progressEditBusy}>
+          {progressEditBusy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if noteEditOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (noteEditOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") noteEditOpen = false; }}>
+    <div class="dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Edit note</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (noteEditOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">Update the note text or the day it belongs to.</p>
+      <div class="dialog-label">Note</div>
+      <textarea class="input-dark review-area" rows="5" bind:value={noteEditText} placeholder="Your note…"></textarea>
+      <div class="dialog-label">Date</div>
+      <DateField bind:value={noteEditDate} />
+      <div class="dialog-foot">
+        <button type="button" class="btn-ghost" onclick={() => (noteEditOpen = false)}>Cancel</button>
+        <button type="button" class="btn-amber" onclick={saveNoteEdit} disabled={noteEditBusy || !noteEditText.trim()}>
+          {noteEditBusy ? "Saving…" : "Save"}
         </button>
       </div>
     </div>
@@ -2078,6 +2318,7 @@
     flex-wrap: wrap;
     gap: 0.5rem;
     margin-top: 1rem;
+    scroll-margin-top: 0.75rem;
   }
   .status-wrap {
     position: relative;
@@ -2362,6 +2603,12 @@
     gap: 0.3rem;
     cursor: default;
   }
+  .personal-tag-edit .cc-count {
+    font-size: 10px;
+    font-weight: 650;
+    opacity: 0.72;
+    font-variant-numeric: tabular-nums;
+  }
   .tag-remove-btn {
     display: inline-flex;
     align-items: center;
@@ -2374,24 +2621,9 @@
   .tag-remove-btn:hover {
     color: var(--danger);
   }
-  .tag-add-form {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    flex: 1 1 240px;
+  .tag-select-row {
+    flex: 1 1 260px;
     min-width: 200px;
-  }
-  .tag-add-input {
-    flex: 1;
-    min-width: 120px;
-    height: 34px;
-    font-size: 12px;
-    padding: 0 0.65rem;
-    background: var(--panel);
-  }
-  .tag-add-form .btn-amber {
-    padding: 0.45rem 0.8rem;
-    font-size: 12px;
   }
   @media (max-width: 560px) {
     .tag-group {
@@ -2633,6 +2865,16 @@
   }
   .tl-date-btn:hover {
     color: var(--accent-soft);
+  }
+  .tl-date-btn.danger:hover {
+    color: #f87171;
+  }
+  .tl-confirm {
+    color: #f0b0b0;
+  }
+  .tl-date-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .tl-actions {
     display: flex;
@@ -3048,54 +3290,7 @@
     }
   }
 
-  /* collections picker & children management */
-  .collection-picker {
-    margin-top: 0.65rem;
-    padding: 0.75rem 0.8rem;
-    background: var(--panel-2);
-    display: flex;
-    flex-direction: column;
-    gap: 0.6rem;
-    max-width: 760px;
-  }
-  .picker-title {
-    font-size: 10px;
-    font-weight: 700;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-  .picker-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-  }
-  .collection-chip .cc-count {
-    font-size: 10px;
-    font-weight: 650;
-    color: var(--dim);
-    font-variant-numeric: tabular-nums;
-  }
-  .collection-chip.active .cc-count {
-    color: rgba(23, 17, 10, 0.72);
-  }
-  .new-collection {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-  .new-collection .input-dark {
-    flex: 1;
-    min-width: 180px;
-    font-size: 12.5px;
-    padding: 0.55rem 0.75rem;
-    background: var(--panel);
-  }
-  .new-collection .btn-amber {
-    padding: 0.55rem 0.9rem;
-    font-size: 12px;
-  }
+  /* collection/tag pickers & children management */
   .children-tab {
     display: flex;
     flex-direction: column;

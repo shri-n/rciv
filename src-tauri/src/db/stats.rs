@@ -5,8 +5,8 @@ use rusqlite::Connection;
 
 use super::media::{kind_label, MediaData};
 use crate::models::{
-    GenreCount, GenreRating, GoalView, LibraryStats, MonthStat, RatingBucket, StatsView, TagGroup,
-    TypeCount,
+    DayActivity, GenreCount, GenreRating, GoalView, LibraryStats, MonthStat, PeriodComparison,
+    RatingBucket, StatsView, TagGroup, TitleStat, TypeCount,
 };
 
 #[derive(Debug, Clone)]
@@ -19,6 +19,7 @@ struct FinishedSession {
     ended_at: i64,
     genres: Vec<String>,
     media_id: String,
+    title: String,
     year: Option<i64>,
     favorite: bool,
     rewatch: bool,
@@ -69,7 +70,8 @@ fn load_finished(conn: &Connection) -> Result<Vec<FinishedSession>, String> {
             "SELECT m.type, m.unit, m.total, s.position, s.rating, s.ended_at, m.data,
                     m.id, m.year, COALESCE(e.favorite, 0),
                     (SELECT COUNT(*) FROM sessions s2
-                     WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND (s2.created_at, s2.id) <= (s.created_at, s.id))
+                     WHERE s2.entry_id = s.entry_id AND s2.deleted_at IS NULL AND (s2.created_at, s2.id) <= (s.created_at, s.id)),
+                    m.title
              FROM sessions s
              JOIN entries e ON e.id = s.entry_id AND e.deleted_at IS NULL
              JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
@@ -93,6 +95,7 @@ fn load_finished(conn: &Connection) -> Result<Vec<FinishedSession>, String> {
                 ended_at: r.get(5)?,
                 genres: data.genres,
                 media_id: r.get(7)?,
+                title: r.get(11)?,
                 year: r.get(8)?,
                 favorite: r.get::<_, i64>(9)? != 0,
                 rewatch: r.get::<_, i64>(10)? > 1,
@@ -266,6 +269,140 @@ fn session_hours(s: &FinishedSession) -> f64 {
         Some("ch") => s.total.unwrap_or(s.position).max(0) as f64 * 4.0 / 60.0,
         _ => 0.0,
     }
+}
+
+fn format_date_range(start: i64, end_exclusive: i64) -> String {
+    let a = Local.timestamp_millis_opt(start).single();
+    let b = Local
+        .timestamp_millis_opt(end_exclusive.saturating_sub(1)).single();
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            if a.date_naive() == b.date_naive() {
+                a.format("%b %d, %Y").to_string()
+            } else {
+                format!("{} – {}", a.format("%b %d"), b.format("%b %d, %Y"))
+            }
+        }
+        _ => "Previous period".into(),
+    }
+}
+
+/// The immediately preceding range of the same shape, used for period-over-period deltas.
+fn previous_range(period: &str, start: i64, end: i64) -> Option<(i64, i64, String)> {
+    const DAY_MS: i64 = 86_400_000;
+    match period {
+        "week" => {
+            let s = start - 7 * DAY_MS;
+            Some((s, start, format_date_range(s, start)))
+        }
+        "month" => {
+            let dt = Local.timestamp_millis_opt(start).single()?;
+            let (y, m) = add_months(dt.year(), dt.month(), -1);
+            let s = local_ms(y, m, 1, 0, 0, 0);
+            Some((s, start, format!("{} {}", month_abbrev(m), y)))
+        }
+        "year" => {
+            let dt = Local.timestamp_millis_opt(start).single()?;
+            let y = dt.year() - 1;
+            let s = local_ms(y, 1, 1, 0, 0, 0);
+            Some((s, start, y.to_string()))
+        }
+        "custom" => {
+            let span = (end - start).max(1);
+            let s = start.saturating_sub(span);
+            Some((s, start, format_date_range(s, start)))
+        }
+        _ => None,
+    }
+}
+
+struct PeriodMetrics {
+    finished: i64,
+    avg_rating: Option<f64>,
+    time_hours: f64,
+    pages: i64,
+    episodes: i64,
+}
+
+fn period_metrics(all: &[FinishedSession], start: i64, end: i64) -> PeriodMetrics {
+    let items: Vec<&FinishedSession> = all
+        .iter()
+        .filter(|s| s.ended_at >= start && s.ended_at < end)
+        .collect();
+    let ratings: Vec<f64> = items.iter().filter_map(|s| s.rating).collect();
+    let avg_rating = if ratings.is_empty() {
+        None
+    } else {
+        Some(((ratings.iter().sum::<f64>() / ratings.len() as f64) * 100.0).round() / 100.0)
+    };
+    let time_hours = (items.iter().map(|s| session_hours(s)).sum::<f64>() * 10.0).round() / 10.0;
+    let pages: i64 = items
+        .iter()
+        .filter(|s| s.unit.as_deref() == Some("pg"))
+        .map(|s| s.total.unwrap_or(s.position).max(0))
+        .sum();
+    let episodes: i64 = items
+        .iter()
+        .filter(|s| s.unit.as_deref() == Some("ep"))
+        .map(|s| s.total.unwrap_or(s.position).max(0))
+        .sum();
+    PeriodMetrics {
+        finished: items.len() as i64,
+        avg_rating,
+        time_hours,
+        pages,
+        episodes,
+    }
+}
+
+/// Daily finish counts for the selected range. Long ranges (and all-time) are
+/// capped to the most recent 53 weeks so the heatmap stays readable.
+fn activity_days(all: &[FinishedSession], start: i64, end: i64, period: &str) -> Vec<DayActivity> {
+    let today = Local::now().date_naive();
+    let end_day = if period == "all" {
+        today
+    } else {
+        Local
+            .timestamp_millis_opt(end.saturating_sub(1))
+            .single()
+            .map(|d| d.date_naive())
+            .unwrap_or(today)
+            .min(today)
+    };
+    let mut start_day = if start == i64::MIN {
+        end_day - Duration::days(370)
+    } else {
+        Local
+            .timestamp_millis_opt(start)
+            .single()
+            .map(|d| d.date_naive())
+            .unwrap_or(end_day - Duration::days(370))
+    };
+    if end_day < start_day {
+        start_day = end_day;
+    }
+    if (end_day - start_day).num_days() > 370 {
+        start_day = end_day - Duration::days(370);
+    }
+    let mut counts: HashMap<NaiveDate, i64> = HashMap::new();
+    for s in all {
+        if let Some(dt) = Local.timestamp_millis_opt(s.ended_at).single() {
+            let d = dt.date_naive();
+            if d >= start_day && d <= end_day {
+                *counts.entry(d).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut day = start_day;
+    while day <= end_day {
+        out.push(DayActivity {
+            date: day.format("%Y-%m-%d").to_string(),
+            count: *counts.get(&day).unwrap_or(&0),
+        });
+        day += Duration::days(1);
+    }
+    out
 }
 
 fn plural_kind(kind: &str) -> &'static str {
@@ -483,6 +620,71 @@ pub fn stats(
     let (current_streak, longest_streak) = streaks(&all);
     let library = library_stats(conn)?;
 
+    // activity heatmap
+    let activity = activity_days(&all, start, end, period);
+
+    // top rated in range: keep each title's highest rating
+    let mut top_map: HashMap<String, TitleStat> = HashMap::new();
+    let mut finish_counts: HashMap<String, (String, String, i64)> = HashMap::new();
+    for s in &in_range {
+        let entry = finish_counts
+            .entry(s.media_id.clone())
+            .or_insert_with(|| (s.title.clone(), s.kind.clone(), 0));
+        entry.2 += 1;
+        if let Some(r) = s.rating {
+            let item = top_map
+                .entry(s.media_id.clone())
+                .or_insert_with(|| TitleStat {
+                    media_id: s.media_id.clone(),
+                    title: s.title.clone(),
+                    kind: s.kind.clone(),
+                    count: 0,
+                    rating: None,
+                });
+            item.count += 1;
+            if item.rating.map_or(true, |old| r > old) {
+                item.rating = Some(r);
+            }
+        }
+    }
+    let mut top_rated: Vec<TitleStat> = top_map.into_values().collect();
+    top_rated.sort_by(|a, b| {
+        b.rating
+            .partial_cmp(&a.rating)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    top_rated.truncate(5);
+
+    // most rewatched in range: titles finished more than once
+    let mut most_rewatched: Vec<TitleStat> = finish_counts
+        .into_iter()
+        .filter(|(_, (_, _, count))| *count > 1)
+        .map(|(media_id, (title, kind, count))| TitleStat {
+            media_id,
+            title,
+            kind,
+            count,
+            rating: None,
+        })
+        .collect();
+    most_rewatched.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.title.cmp(&b.title)));
+    most_rewatched.truncate(5);
+
+    // previous period comparison
+    let previous = previous_range(period, start, end).map(|(ps, pe, label)| {
+        let m = period_metrics(&all, ps, pe);
+        PeriodComparison {
+            range_label: label,
+            finished: m.finished,
+            avg_rating: m.avg_rating,
+            time_hours: m.time_hours,
+            pages: m.pages,
+            episodes: m.episodes,
+        }
+    });
+
     // bar buckets
     let (by_month, bucket) = build_buckets(conn, period, &all, start, end, bucket_kind, now_dt.year(), now_dt.month())?;
 
@@ -505,6 +707,10 @@ pub fn stats(
         personal_tags,
         genre_ratings,
         decades,
+        activity,
+        top_rated,
+        most_rewatched,
+        previous,
         rewatches,
         favorites,
         current_streak,

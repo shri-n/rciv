@@ -170,11 +170,10 @@ fn add_base_tags(tags: &mut Vec<(String, String)>, genres: &[String]) {
     }
 }
 
-async fn search_impl(
-    q: &str,
-    kind: &str,
-    year: Option<i64>,
-) -> Result<Vec<SearchDraft>, String> {
+#[async_trait::async_trait]
+impl Source for Tmdb {
+
+    async fn search(&self, q: &str, kind: &str) -> Result<Vec<SearchDraft>, String> {
         let key = api_key()?;
         let (path, media_kind) = match kind {
             "movie" => ("search/movie", "movie"),
@@ -182,19 +181,14 @@ async fn search_impl(
             _ => return Ok(vec![]),
         };
         let url = format!("https://api.themoviedb.org/3/{path}");
-        let mut params: Vec<(&str, String)> = vec![
-            ("api_key", key.clone()),
-            ("query", q.to_string()),
-            ("include_adult", "false".to_string()),
-            ("page", "1".to_string()),
-        ];
-        if let Some(y) = year {
-            let key = if media_kind == "movie" { "year" } else { "first_air_date_year" };
-            params.push((key, y.to_string()));
-        }
         let resp = http()
             .get(&url)
-            .query(&params)
+            .query(&[
+                ("api_key", key.as_str()),
+                ("query", q),
+                ("include_adult", "false"),
+                ("page", "1"),
+            ])
             .send()
             .await
             .map_err(|e| format!("Could not reach TMDB: {e}"))?;
@@ -237,22 +231,6 @@ async fn search_impl(
             });
         }
         Ok(out)
-}
-
-/// Search with an optional release/first-air year filter (used by legacy source matching).
-pub async fn search_year(
-    q: &str,
-    kind: &str,
-    year: Option<i64>,
-) -> Result<Vec<SearchDraft>, String> {
-    search_impl(q, kind, year).await
-}
-
-#[async_trait::async_trait]
-impl Source for Tmdb {
-
-    async fn search(&self, q: &str, kind: &str) -> Result<Vec<SearchDraft>, String> {
-        search_impl(q, kind, None).await
     }
 
     async fn get(&self, kind: &str, id: &str) -> Result<SearchDraft, String> {

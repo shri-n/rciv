@@ -436,12 +436,13 @@ fn insert_event(
     note: Option<&str>,
     at: i64,
 ) -> Result<(), String> {
-    // `at` is the business date (can be backdated); updated_at is always wall-clock
-    // time so sync last-write-wins keeps working.
+    // `at` is the business date (can be backdated); `created_at` is the real action order;
+    // `updated_at` is always wall-clock so sync last-write-wins keeps working.
+    let now = now_ms();
     conn.execute(
-        "INSERT INTO events (id, session_id, media_id, type, value, season, unit, note, at, updated_at)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![new_id(), session_id, kind, value, season, unit, note, at, now_ms()],
+        "INSERT INTO events (id, session_id, media_id, type, value, season, unit, note, at, updated_at, created_at)
+         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        params![new_id(), session_id, kind, value, season, unit, note, at, now],
     )
     .map_err(|e| format!("Could not write event: {e}"))?;
     Ok(())
@@ -797,6 +798,199 @@ pub fn update_event_at(conn: &Connection, event_id: &str, at: i64) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Recompute a session's pointer, dates and status from its remaining timeline events.
+/// Called after an event is edited or deleted so the session/entry never drift from the log.
+fn recompute_session_state(conn: &Connection, session_id: &str, now: i64) -> Result<(), String> {
+    let session = match session_by_id(conn, session_id)? {
+        Some(s) => s,
+        None => return Ok(()),
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT type, value, season, at
+             FROM events
+             WHERE session_id = ?1 AND deleted_at IS NULL
+             ORDER BY COALESCE(NULLIF(created_at, 0), at) ASC,
+                      at ASC, updated_at ASC, id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let events = stmt
+        .query_map([session_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+
+    let latest_progress = events
+        .iter()
+        .rev()
+        .find(|(kind, _, _, _)| kind == "progress" || kind == "finished");
+    let (position, position_season) = match latest_progress {
+        Some((_, value, season, _)) => (value.unwrap_or(0), *season),
+        None => (0, session.position_season),
+    };
+
+    let mut status = "active".to_string();
+    let mut ended_at: Option<i64> = None;
+    for (kind, _, _, at) in &events {
+        match kind.as_str() {
+            "started" | "resumed" => {
+                status = "active".into();
+                ended_at = None;
+            }
+            "progress" => {
+                if status != "completed" {
+                    status = "active".into();
+                }
+            }
+            "paused" => {
+                status = "paused".into();
+                ended_at = None;
+            }
+            "dropped" => {
+                status = "dropped".into();
+                ended_at = None;
+            }
+            "finished" => {
+                status = "completed".into();
+                ended_at = Some(*at);
+            }
+            _ => {}
+        }
+    }
+    let started_at = events.first().map(|(_, _, _, at)| *at).or(session.started_at);
+
+    conn.execute(
+        "UPDATE sessions
+         SET status = ?1, ended_at = ?2, position = ?3, position_season = ?4,
+             started_at = ?5, updated_at = ?6
+         WHERE id = ?7",
+        params![status, ended_at, position, position_season, started_at, now, session_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Only the latest session drives the entry's displayed status; editing an old
+    // rewatch must not overwrite the current run's state.
+    let is_latest = latest_session(conn, &session.entry_id)?
+        .map(|s| s.id == session_id)
+        .unwrap_or(false);
+    if is_latest {
+        conn.execute(
+            "UPDATE entries SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![status, now, session.entry_id],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        conn.execute(
+            "UPDATE entries SET updated_at = ?1 WHERE id = ?2",
+            params![now, session.entry_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Edit a progress event's value and optionally its date.
+pub fn update_progress_event(
+    conn: &Connection,
+    event_id: &str,
+    value: i64,
+    at: Option<i64>,
+) -> Result<(), String> {
+    if value < 0 {
+        return Err("Progress cannot be negative.".into());
+    }
+    if let Some(at) = at {
+        if at <= 0 {
+            return Err("Enter a valid date.".into());
+        }
+    }
+    let row: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT session_id, type, at FROM events WHERE id = ?1 AND deleted_at IS NULL",
+            [event_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (session_id, kind, old_at) = row.ok_or_else(|| "Event not found.".to_string())?;
+    if kind != "progress" {
+        return Err("Only progress events can be edited here.".into());
+    }
+    let now = now_ms();
+    let new_at = at.unwrap_or(old_at);
+    conn.execute(
+        "UPDATE events SET value = ?1, at = ?2, updated_at = ?3 WHERE id = ?4",
+        params![value, new_at, now, event_id],
+    )
+    .map_err(|e| format!("Could not update progress event: {e}"))?;
+    recompute_session_state(conn, &session_id, now)
+}
+
+/// Edit a note event's text and optionally its date.
+pub fn update_note_event(
+    conn: &Connection,
+    event_id: &str,
+    note: &str,
+    at: Option<i64>,
+) -> Result<(), String> {
+    let text = note.trim();
+    if text.is_empty() {
+        return Err("The note is empty.".into());
+    }
+    if let Some(at) = at {
+        if at <= 0 {
+            return Err("Enter a valid date.".into());
+        }
+    }
+    let row: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT session_id, type, at FROM events WHERE id = ?1 AND deleted_at IS NULL",
+            [event_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (session_id, kind, old_at) = row.ok_or_else(|| "Event not found.".to_string())?;
+    if kind != "note" {
+        return Err("Only note events can be edited here.".into());
+    }
+    let now = now_ms();
+    let new_at = at.unwrap_or(old_at);
+    conn.execute(
+        "UPDATE events SET note = ?1, at = ?2, updated_at = ?3 WHERE id = ?4",
+        params![text, new_at, now, event_id],
+    )
+    .map_err(|e| format!("Could not update note: {e}"))?;
+    recompute_session_state(conn, &session_id, now)
+}
+
+/// Delete (soft-delete) any timeline event and reconcile the session it belonged to.
+pub fn delete_event(conn: &Connection, event_id: &str) -> Result<(), String> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT session_id, type FROM events WHERE id = ?1 AND deleted_at IS NULL",
+            [event_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (session_id, _kind) = row.ok_or_else(|| "Event not found.".to_string())?;
+    let now = now_ms();
+    conn.execute(
+        "UPDATE events SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+        params![now, event_id],
+    )
+    .map_err(|e| format!("Could not delete event: {e}"))?;
+    recompute_session_state(conn, &session_id, now)
 }
 
 pub fn save_review(

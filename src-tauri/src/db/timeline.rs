@@ -102,7 +102,11 @@ fn load_session_events(
             "SELECT ev.type, ev.at, ev.value, ev.season, COALESCE(ev.unit, ?2), ev.note
              FROM events ev
              WHERE ev.session_id = ?1 AND ev.deleted_at IS NULL
-             ORDER BY ev.at ASC, ev.updated_at ASC, ev.id ASC",
+             ORDER BY COALESCE(NULLIF(ev.created_at, 0), ev.at) ASC,
+                      CASE WHEN ev.type = 'started' THEN 0
+                           WHEN ev.type = 'finished' THEN 2
+                           ELSE 1 END ASC,
+                      ev.at ASC, ev.updated_at ASC, ev.id ASC",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt

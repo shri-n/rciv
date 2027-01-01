@@ -253,6 +253,27 @@ pub fn library(conn: &Connection, f: &LibraryFilter) -> Result<Vec<Card>, String
         }
         cards.retain(|c| map.contains_key(&c.id));
     }
+    if let Some(collection_id) = f.collection_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let mut stmt = conn
+            .prepare(
+                "WITH RECURSIVE descendants(id) AS (
+                   SELECT child_id FROM edges
+                   WHERE parent_id = ?1 AND kind = 'collection' AND deleted_at IS NULL
+                   UNION
+                   SELECT g.child_id FROM edges g
+                     JOIN descendants d ON g.parent_id = d.id
+                   WHERE g.kind = 'collection' AND g.deleted_at IS NULL
+                 )
+                 SELECT id FROM descendants",
+            )
+            .map_err(|e| e.to_string())?;
+        let ids: HashSet<String> = stmt
+            .query_map([collection_id], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        cards.retain(|c| ids.contains(&c.id));
+    }
     if let Some(tag) = f.meta_tag.as_deref().filter(|s| !s.trim().is_empty()) {
         let kind = f.meta_tag_kind.as_deref().filter(|s| !s.trim().is_empty());
         let mut stmt = conn
@@ -541,9 +562,11 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
                      JOIN media m ON m.id = e.media_id AND m.deleted_at IS NULL
                      WHERE ev.deleted_at IS NULL
                        AND (e.id = ?2 OR e.media_id IN (SELECT id FROM descendants))
-                     ORDER BY date(ev.at / 1000, 'unixepoch', 'localtime') ASC,
+                     ORDER BY COALESCE(NULLIF(ev.created_at, 0), ev.at) ASC,
                               s.created_at ASC, s.id ASC,
-                              CASE WHEN ev.type = 'started' THEN 0 ELSE 1 END ASC,
+                              CASE WHEN ev.type = 'started' THEN 0
+                                   WHEN ev.type = 'finished' THEN 2
+                                   ELSE 1 END ASC,
                               ev.at ASC, ev.updated_at ASC, ev.id ASC",
                 )
                 .map_err(|e| e.to_string())?;
@@ -571,9 +594,11 @@ pub fn detail(conn: &Connection, media_id: &str) -> Result<Detail, String> {
                     "SELECT ev.id, ev.session_id, ev.type, ev.value, ev.season, COALESCE(ev.unit, ?2), ev.note, ev.at
                      FROM events ev JOIN sessions s ON s.id = ev.session_id AND s.deleted_at IS NULL
                      WHERE s.entry_id = ?1 AND ev.deleted_at IS NULL
-                     ORDER BY date(ev.at / 1000, 'unixepoch', 'localtime') ASC,
+                     ORDER BY COALESCE(NULLIF(ev.created_at, 0), ev.at) ASC,
                               s.created_at ASC, s.id ASC,
-                              CASE WHEN ev.type = 'started' THEN 0 ELSE 1 END ASC,
+                              CASE WHEN ev.type = 'started' THEN 0
+                                   WHEN ev.type = 'finished' THEN 2
+                                   ELSE 1 END ASC,
                               ev.at ASC, ev.updated_at ASC, ev.id ASC",
                 )
                 .map_err(|e| e.to_string())?;

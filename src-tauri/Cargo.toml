@@ -26,11 +26,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 keyring-core = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 async-trait = "0.1"
-tokio = { version = "1", features = ["net", "rt"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 keyring = "4"
 axum = "0.8"
+tokio = { version = "1", features = ["net"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
