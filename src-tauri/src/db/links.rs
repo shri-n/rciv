@@ -76,7 +76,7 @@ fn touch_parent(conn: &Connection, parent_id: &str, now: i64) -> Result<(), Stri
 }
 
 /// Link without opening its own transaction (callers that already run in one use this).
-fn link_child_inner(
+pub(crate) fn link_child_inner(
     conn: &Connection,
     parent_id: &str,
     child_id: &str,

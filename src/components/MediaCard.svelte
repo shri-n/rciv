@@ -155,7 +155,7 @@
     backdrop-filter: blur(4px);
   }
   .meta {
-    margin-top: 0.55rem;
+    margin-top: 0.4rem;
     min-width: 0;
   }
   .title {

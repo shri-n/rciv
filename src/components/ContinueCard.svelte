@@ -64,7 +64,8 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
     min-width: 0;
   }
   .title {
@@ -78,9 +79,7 @@
     text-align: left;
     max-width: 100%;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     display: block;
     cursor: pointer;
   }

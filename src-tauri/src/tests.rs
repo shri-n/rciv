@@ -454,7 +454,10 @@ fn lists_and_goals() {
     assert!(lists::list_lists(&c).unwrap().is_empty());
 
     // goals
-    let year = 2026;
+    let year = {
+        use chrono::Datelike;
+        chrono::Local::now().year() as i64
+    };
     stats::set_goal(&c, "book", year, 2).unwrap();
     stats::set_goal(&c, "book", year, 3).unwrap(); // updates in place
     assert!(stats::set_goal(&c, "book", year, 0).is_err());
@@ -1909,4 +1912,210 @@ fn library_and_diary_paginate_without_gaps_or_duplicates() {
     let expected_d: Vec<String> = all_diary.iter().take(8).map(|x| x.id.clone()).collect();
     assert_eq!(diary_ids, expected_d);
     assert!(library::diary_page(&c, false, 1, 0).unwrap().total <= d1.total);
+}
+
+#[test]
+fn imports_legacy_mediavault_database_idempotently() {
+    let legacy = Connection::open_in_memory().unwrap();
+    legacy
+        .execute_batch(
+            "CREATE TABLE media (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL, type TEXT, year INTEGER, duration TEXT,
+                director TEXT, cast_list TEXT, studios TEXT, writers TEXT,
+                description TEXT, tags TEXT, genres TEXT, rating INTEGER,
+                color TEXT, accent TEXT, poster TEXT, review TEXT,
+                start_date TEXT, end_date TEXT, progress INTEGER DEFAULT 0,
+                total_progress INTEGER DEFAULT 0, status TEXT,
+                rewatch_count INTEGER DEFAULT 0, seasons TEXT DEFAULT '[]'
+            );
+            CREATE TABLE activity_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_id INTEGER NOT NULL, event_type TEXT NOT NULL,
+                event_date TEXT NOT NULL, rating REAL DEFAULT 0,
+                review TEXT DEFAULT '', progress INTEGER DEFAULT 0, season INTEGER DEFAULT 0
+            );
+            INSERT INTO media (id,title,type,year,duration,director,cast_list,studios,writers,
+                               description,tags,genres,rating,poster,review,start_date,end_date,
+                               progress,total_progress,status,rewatch_count,seasons)
+            VALUES (1,'Old Movie','Film',2020,'116m','[\"Dir A\"]','[\"Actor B\"]','[\"Studio C\"]',
+                    '[\"Writer D\"]','A synopsis.','[\"IMDb Import\",\"Favorite\"]','[\"Drama\"]',
+                    4.5,'https://example.com/movie.jpg','Great film','2020/01/01','2020/01/03',
+                    1,1,'completed',1,'[]');
+            INSERT INTO media (id,title,type,year,duration,director,cast_list,studios,writers,
+                               description,tags,genres,rating,poster,review,start_date,end_date,
+                               progress,total_progress,status,rewatch_count,seasons)
+            VALUES (2,'Old Show','Series',2024,'18 eps','[]','[]','[]','[]','Show synopsis.',
+                    '[\"Korean\"]','[\"Comedy\"]',3.5,NULL,NULL,'2024/02/01',NULL,13,18,'watching',0,
+                    '[{\"number\":1,\"title\":\"Season 1\",\"rating\":4,\"status\":\"completed\",\"episodesTotal\":8,\"episodesWatched\":8},{\"number\":2,\"title\":\"Season 2\",\"rating\":0,\"status\":\"watching\",\"episodesTotal\":10,\"episodesWatched\":5}]');
+            INSERT INTO media (id,title,type,year,duration,director,cast_list,studios,writers,
+                               description,tags,genres,rating,poster,review,start_date,end_date,
+                               progress,total_progress,status,rewatch_count,seasons)
+            VALUES (3,'Planned Book','Books',2021,'300 pages','[]','[]','[]','[]',NULL,
+                    '[]','[\"Fantasy\"]',0,NULL,NULL,NULL,NULL,0,300,'plan-to-watch',0,'[]');
+            INSERT INTO activity_log (media_id,event_type,event_date,rating,review,progress,season)
+            VALUES
+              (1,'start','2020/01/01',0,'',0,0),
+              (1,'progress','2020/01/02',0,'',50,0),
+              (1,'completed','2020/01/03',4.5,'',0,0),
+              (1,'rewatch','2021-01-01',0,'',0,0),
+              (2,'start','2024-02-01',0,'',0,0),
+              (2,'progress','2024-02-03',0,'',13,0),
+              (2,'note','2024-02-04',0,'Great start so far, let''s see how it progresses.',0,0),
+              (2,'note','2024-02-05',0,'Status changed to Dropped',0,0),
+              (2,'note','2024-02-06',0,'Rated 3.5/5',0,0),
+              (2,'season_completed','2024-02-02',0,'',1,0);",
+        )
+        .unwrap();
+
+    let target = conn();
+    let first = crate::db::legacy::import_from_conn(&target, &legacy).unwrap();
+    assert_eq!(first.imported, 3);
+    assert_eq!(first.skipped, 0);
+    assert_eq!(first.seasons, 2);
+    assert_eq!(first.sessions, 3); // movie main + movie rewatch + show main
+    assert_eq!(first.events, 7); // movie 4, show 3 (start, progress, note), planned 0
+
+    // Imported media are custom rows with deterministic legacy ids.
+    let movie_detail = library::detail(&target, "custom:movie:legacy-1").unwrap();
+    assert_eq!(movie_detail.media.title, "Old Movie");
+    assert_eq!(movie_detail.media.kind, "movie");
+    assert_eq!(movie_detail.media.total, Some(116));
+    assert_eq!(movie_detail.media.unit.as_deref(), Some("min"));
+    assert_eq!(movie_detail.media.overview.as_deref(), Some("A synopsis."));
+    assert_eq!(movie_detail.personal_tags, vec!["Favorite".to_string()]);
+    assert!(movie_detail
+        .media
+        .tags
+        .iter()
+        .any(|t| t.kind == "genre" && t.name == "Drama"));
+    assert!(movie_detail
+        .media
+        .tags
+        .iter()
+        .any(|t| t.kind == "director" && t.name == "Dir A"));
+    assert_eq!(movie_detail.entry.as_ref().unwrap().status, "completed");
+    assert_eq!(movie_detail.sessions_count, 2);
+    assert_eq!(movie_detail.session.as_ref().unwrap().rating, Some(4.5));
+    assert_eq!(
+        movie_detail.session.as_ref().unwrap().review.as_deref(),
+        Some("Great film")
+    );
+
+    let cards = library::library(&target, &LibraryFilter::default()).unwrap();
+    let movie_card = cards
+        .iter()
+        .find(|c| c.id == "custom:movie:legacy-1")
+        .unwrap();
+    assert_eq!(movie_card.status, "completed");
+    assert_eq!(movie_card.rating, Some(4.5));
+    assert_eq!(movie_card.watched, 116);
+
+    let show_detail = library::detail(&target, "custom:tv:legacy-2").unwrap();
+    assert_eq!(show_detail.media.kind, "tv");
+    assert_eq!(show_detail.media.total, Some(18));
+    assert_eq!(show_detail.media.unit.as_deref(), Some("ep"));
+    assert_eq!(show_detail.entry.as_ref().unwrap().status, "active");
+    assert_eq!(show_detail.children.len(), 2);
+    assert_eq!(show_detail.children[0].season, Some(1));
+    assert_eq!(show_detail.children[1].season, Some(2));
+    let progress = show_detail.progress.as_ref().unwrap();
+    assert_eq!(progress.watched, 13);
+    assert_eq!(progress.current_season, Some(2));
+    assert_eq!(progress.current_episode, Some(5));
+    assert_eq!(progress.total, Some(18));
+    assert_eq!(show_detail.personal_tags, vec!["Korean".to_string()]);
+    // System notes from the old app are dropped; the real user note survives.
+    assert_eq!(
+        show_detail
+            .events
+            .iter()
+            .filter(|e| e.kind == "note")
+            .count(),
+        1
+    );
+    assert!(show_detail
+        .events
+        .iter()
+        .any(|e| e.kind == "note" && e.note.as_deref().unwrap_or("").starts_with("Great start")));
+
+    let planned_detail = library::detail(&target, "custom:book:legacy-3").unwrap();
+    assert_eq!(planned_detail.media.kind, "book");
+    assert_eq!(planned_detail.media.unit.as_deref(), Some("pg"));
+    assert_eq!(planned_detail.entry.as_ref().unwrap().status, "planned");
+    assert!(planned_detail.session.is_none());
+
+    // Re-running the import is a no-op.
+    let second = crate::db::legacy::import_from_conn(&target, &legacy).unwrap();
+    assert_eq!(second.imported, 0);
+    assert_eq!(second.skipped, 3);
+    assert_eq!(second.seasons, 0);
+    assert_eq!(second.sessions, 0);
+    assert_eq!(second.events, 0);
+    let media_count: i64 = target
+        .query_row("SELECT COUNT(*) FROM media WHERE id LIKE 'custom:%:legacy-%'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(media_count, 5); // 3 titles + 2 seasons
+}
+
+#[test]
+fn search_matches_legacy_custom_rows_and_rekey_moves_history() {
+    let c = conn();
+    let legacy_id = media::add_custom(
+        &c,
+        &CustomMediaDraft {
+            title: "Fallback Movie".into(),
+            kind: "movie".into(),
+            year: Some(2020),
+            total: Some(100),
+            unit: Some("min".into()),
+            cover: None,
+            overview: Some("Old row".into()),
+            genres: vec!["Drama".into()],
+        },
+    )
+    .unwrap();
+    progress::set_status(&c, &legacy_id, "active", None).unwrap();
+
+    let draft = SearchDraft {
+        source: "tmdb".into(),
+        source_id: "42".into(),
+        kind: "movie".into(),
+        title: "Fallback Movie".into(),
+        year: Some(2020),
+        cover: None,
+        total: Some(100),
+        unit: Some("min".into()),
+        overview: None,
+        genres: vec!["Drama".into()],
+        external_rating: None,
+        facts: vec![],
+        tags: vec![],
+        detailed: false,
+        seasons: vec![],
+    };
+    let hits = media::cache_search(&c, &[draft.clone()]).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].in_library);
+    assert_eq!(hits[0].library_media_id.as_deref(), Some(legacy_id.as_str()));
+    assert_eq!(hits[0].media_id, "tmdb:movie:42");
+
+    // Rekey the manual/custom row to the API id; activity moves with it.
+    assert!(crate::db::legacy::rekey_imported_media(&c, &legacy_id, "tmdb", "42").unwrap());
+    assert!(media::get_media(&c, &legacy_id).unwrap().is_none());
+    let row = media::get_media(&c, "tmdb:movie:42").unwrap().unwrap();
+    assert_eq!(row.source, "tmdb");
+    assert_eq!(row.source_id.as_deref(), Some("42"));
+    let detail = library::detail(&c, "tmdb:movie:42").unwrap();
+    assert_eq!(detail.entry.as_ref().unwrap().status, "active");
+    assert!(detail.session.is_some());
+    assert_eq!(detail.events.len(), 1);
+
+    // Search now reports the canonical id directly as in-library.
+    let hits = media::cache_search(&c, &[draft]).unwrap();
+    assert!(hits[0].in_library);
+    assert_eq!(
+        hits[0].library_media_id.as_deref(),
+        Some("tmdb:movie:42")
+    );
 }

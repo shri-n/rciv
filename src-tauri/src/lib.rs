@@ -65,6 +65,8 @@ pub fn run() {
         commands::key_status,
         commands::set_api_key,
         commands::clear_api_key,
+        commands::import_legacy_mediavault,
+        commands::repair_legacy_sources,
         commands::export_json,
         commands::export_json_file,
         commands::sync_info,

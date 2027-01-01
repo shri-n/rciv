@@ -9,7 +9,7 @@ function labelFor(path: string): string {
   if (p === "/lists") return "Lists";
   if (p.startsWith("/lists/")) return "List";
   if (p === "/search") return "Search";
-  if (p === "/settings") return "Import / Export";
+  if (p === "/settings") return "Settings";
   if (p.startsWith("/media/")) return "Back";
   return "Back";
 }

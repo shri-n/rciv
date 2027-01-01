@@ -3,6 +3,7 @@
   import { api, errorMessage, type Card, type LibraryFilter } from "$lib/api";
   import { tagKindLabel } from "$lib/format";
   import { toastError } from "$lib/toast.svelte";
+  import { libraryState } from "$lib/libraryState.svelte";
   import Icon from "$components/Icon.svelte";
   import MediaCard from "$components/MediaCard.svelte";
 
@@ -34,16 +35,28 @@
     { id: "progress", label: "Progress" },
   ];
 
-  let kind = $state("all");
-  let status = $state("any");
-  let sort = $state("recent");
-  let view = $state<"grid" | "list">("grid");
-  let favOnly = $state(false);
-  let q = $state("");
-  let metaTag = $state<string | null>(null);
-  let metaTagKind = $state<string | null>(null);
-  let personalTag = $state<string | null>(null);
+  let kind = $state(libraryState.kind);
+  let status = $state(libraryState.status);
+  let sort = $state(libraryState.sort);
+  let view = $state<"grid" | "list">(libraryState.view);
+  let favOnly = $state(libraryState.favOnly);
+  let q = $state(libraryState.q);
+  let metaTag = $state<string | null>(libraryState.metaTag);
+  let metaTagKind = $state<string | null>(libraryState.metaTagKind);
+  let personalTag = $state<string | null>(libraryState.personalTag);
   let lastQuery = "";
+
+  $effect(() => {
+    libraryState.kind = kind;
+    libraryState.status = status;
+    libraryState.sort = sort;
+    libraryState.view = view;
+    libraryState.favOnly = favOnly;
+    libraryState.q = q;
+    libraryState.metaTag = metaTag;
+    libraryState.metaTagKind = metaTagKind;
+    libraryState.personalTag = personalTag;
+  });
 
   const PAGE_SIZE = 60;
   let cards = $state<Card[]>([]);
@@ -354,16 +367,16 @@
   }
   .items-area.grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
     align-items: start;
-    row-gap: 30px;
-    column-gap: 0.9rem;
+    row-gap: 18px;
+    column-gap: 0.55rem;
   }
   @media (max-width: 520px) {
     .items-area.grid {
-      grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-      row-gap: 26px;
-      column-gap: 0.75rem;
+      grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+      row-gap: 14px;
+      column-gap: 0.45rem;
     }
   }
   .items-area.list {

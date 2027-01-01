@@ -35,7 +35,16 @@ to the real Rust/SQLite backend.
   favorites, day streaks and a library status snapshot; **Gantt** and **Progress lines** tabs plot each
   media run over time with progress-event markers and normalized completion %, sharing the same period
   filter), Lists (manual, ranked with drag-to-reorder, pinned lists sorted to the
-  top, list and item search, add/remove titles), Import / Export (JSON backup).
+  top, list and item search, add/remove titles), Import / Export (JSON backup + one-time
+  legacy MediaVault DB import).
+- **Legacy MediaVault import:** **Import / Export → Legacy MediaVault import** imports the old
+  MediaVault `mediavault.db` (`media` + `activity_log`) with metadata, posters,
+  genres/credits tags, personal tags, seasons as child media + structure edges, ratings, reviews,
+  progress, sessions and timeline events. A **Match API sources** pass resolves imported rows to
+  real `tmdb` / `anilist` / `rawg` / `openlibrary` ids (cover-derived and API-searched), rekeys
+  them to canonical ids and merges their history, so search reports them as in-library and
+  refresh/reset work. Any still-local legacy rows are matched by title/year/kind during search.
+  Existing rows are skipped, so re-running the import is safe.
 - **Local metadata edits:** the detail view's **Edit** button lets you fix anything an adapter got
   wrong — title, year, poster URL (with live preview), total, unit, genres and overview. Edits are
   flagged in `media.edited` (migration `002_media_edits.sql`) so later search/API refreshes don't

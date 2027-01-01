@@ -49,6 +49,8 @@ export const commands = {
 	keyStatus: () => __TAURI_INVOKE<KeyStatus[]>("key_status"),
 	setApiKey: (provider: string, value: string) => typedError<null, string>(__TAURI_INVOKE("set_api_key", { provider, value })),
 	clearApiKey: (provider: string) => typedError<null, string>(__TAURI_INVOKE("clear_api_key", { provider })),
+	importLegacyMediavault: (path: string | null) => typedError<LegacyImportSummary, string>(__TAURI_INVOKE("import_legacy_mediavault", { path })),
+	repairLegacySources: (limit: number | null) => typedError<LegacyRepairSummary, string>(__TAURI_INVOKE("repair_legacy_sources", { limit })),
 	exportJson: () => typedError<string, string>(__TAURI_INVOKE("export_json")),
 	exportJsonFile: () => typedError<string, string>(__TAURI_INVOKE("export_json_file")),
 	syncInfo: () => typedError<SyncInfo, string>(__TAURI_INVOKE("sync_info")),
@@ -244,6 +246,24 @@ export type KeyStatus = {
 	note: string,
 };
 
+// Result of the one-time legacy MediaVault import.
+export type LegacyImportSummary = {
+	imported: number,
+	skipped: number,
+	seasons: number,
+	sessions: number,
+	events: number,
+};
+
+// Result of matching imported legacy rows to real API source ids.
+export type LegacyRepairSummary = {
+	total: number,
+	matched: number,
+	unmatched: number,
+	skipped: number,
+	failed: number,
+};
+
 export type LibraryFilter = {
 	kind: string | null,
 	status: string | null,
@@ -384,6 +404,8 @@ export type SearchHit = {
 	genres: string[],
 	externalRating: number | null,
 	inLibrary: boolean,
+	// When a legacy/manual library row is matched by title/year, this is its media id.
+	libraryMediaId: string | null,
 };
 
 export type SeasonProgress = {

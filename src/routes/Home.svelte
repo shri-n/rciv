@@ -233,9 +233,8 @@
     margin-top: 0.5rem;
     font-size: 11.5px;
     font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
   }
   .recent-meta {
     display: flex;

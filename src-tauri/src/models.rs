@@ -82,6 +82,8 @@ pub struct SearchHit {
     pub genres: Vec<String>,
     pub external_rating: Option<f64>,
     pub in_library: bool,
+    /// When a legacy/manual library row is matched by title/year, this is its media id.
+    pub library_media_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -575,4 +577,26 @@ pub struct SyncOutcome {
     pub merged: i64,
     pub last_local_at: i64,
     pub last_peer_at: i64,
+}
+
+/// Result of the one-time legacy MediaVault import.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyImportSummary {
+    pub imported: i64,
+    pub skipped: i64,
+    pub seasons: i64,
+    pub sessions: i64,
+    pub events: i64,
+}
+
+/// Result of matching imported legacy rows to real API source ids.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyRepairSummary {
+    pub total: i64,
+    pub matched: i64,
+    pub unmatched: i64,
+    pub skipped: i64,
+    pub failed: i64,
 }

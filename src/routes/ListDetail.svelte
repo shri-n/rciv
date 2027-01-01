@@ -399,17 +399,17 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
     align-items: start;
-    row-gap: 30px;
-    column-gap: 0.9rem;
+    row-gap: 18px;
+    column-gap: 0.55rem;
     margin-top: 1.3rem;
   }
   @media (max-width: 520px) {
     .grid {
-      grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-      row-gap: 26px;
-      column-gap: 0.75rem;
+      grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+      row-gap: 14px;
+      column-gap: 0.45rem;
     }
   }
   .cell {

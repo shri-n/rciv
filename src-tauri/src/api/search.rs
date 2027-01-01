@@ -65,3 +65,11 @@ pub async fn get(source: &str, kind: &str, id: &str) -> Result<SearchDraft, Stri
         other => Err(format!("Unknown source: {other}")),
     }
 }
+
+/// Legacy-match search: TMDB searches can include the title's year to avoid common titles.
+pub async fn search_legacy(kind: &str, q: &str, year: Option<i64>) -> Result<Vec<SearchDraft>, String> {
+    match kind {
+        "movie" | "tv" => crate::api::tmdb::search_year(q, kind, year).await,
+        _ => search(kind, q).await,
+    }
+}

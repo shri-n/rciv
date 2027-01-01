@@ -4,7 +4,6 @@
   import ToastHost from "./components/ToastHost.svelte";
   import Icon from "./components/Icon.svelte";
   import { trackRoute } from "$lib/nav.svelte";
-  import { THEMES, setTheme, themeState } from "$lib/theme.svelte";
   import { syncStore, startSyncEvents, refreshSyncInfo } from "$lib/sync.svelte";
   import { fmtDate } from "$lib/format";
 
@@ -128,30 +127,8 @@
       <div class="nav-sep"></div>
       <button type="button" class={isActive("/settings") ? "nav-item active" : "nav-item"} onclick={() => push("/settings")}>
         <Icon name="settings" size={19} />
-        <span>Import / Export</span>
+        <span>Settings</span>
       </button>
-      <div class="nav-sep"></div>
-      <div class="themes" role="group" aria-label="Theme">
-        <div class="themes-title">Themes</div>
-        {#each THEMES as t (t.id)}
-          <button
-            type="button"
-            class={themeState.id === t.id ? "theme-item active" : "theme-item"}
-            onclick={() => setTheme(t.id)}
-            title={t.description}
-            aria-pressed={themeState.id === t.id}
-          >
-            <span
-              class="theme-swatch"
-              style:background={`linear-gradient(135deg, ${t.bg} 0 42%, ${t.panel} 42% 70%, ${t.accent} 70%)`}
-            ></span>
-            <span class="theme-name">{t.name}</span>
-            {#if themeState.id === t.id}
-              <span class="theme-check"><Icon name="check" size={13} /></span>
-            {/if}
-          </button>
-        {/each}
-      </div>
     </nav>
 
     <div class="side-foot">
@@ -170,8 +147,8 @@
       <button
         type="button"
         class={isActive("/settings") ? "mobile-settings active" : "mobile-settings"}
-        aria-label="Import, export, themes and API keys"
-        title="Import / Export"
+        aria-label="Settings"
+        title="Settings"
         onclick={() => push("/settings")}
       >
         <Icon name="settings" size={19} />
@@ -336,65 +313,6 @@
     height: 1px;
     background: rgba(255, 255, 255, 0.06);
     margin: 0.75rem 0.4rem;
-  }
-  .themes {
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-    padding: 0 0.15rem;
-  }
-  .themes-title {
-    font-size: 10px;
-    font-weight: 700;
-    color: var(--dim);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    padding: 0.1rem 0.55rem 0.35rem;
-  }
-  .theme-item {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
-    width: 100%;
-    padding: 0.35rem 0.55rem;
-    border: 0;
-    border-radius: 9px;
-    background: transparent;
-    color: var(--muted);
-    font-size: 11.5px;
-    font-weight: 550;
-    text-align: left;
-    transition:
-      background 0.15s ease,
-      color 0.15s ease;
-  }
-  .theme-item:hover {
-    background: rgba(255, 255, 255, 0.045);
-    color: var(--text);
-  }
-  .theme-item.active {
-    background: var(--panel-2);
-    color: var(--text);
-    font-weight: 650;
-  }
-  .theme-swatch {
-    width: 15px;
-    height: 15px;
-    border-radius: 5px;
-    flex-shrink: 0;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-  }
-  .theme-name {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .theme-check {
-    color: var(--accent);
-    display: inline-flex;
-    flex-shrink: 0;
   }
   .side-foot {
     margin-top: auto;

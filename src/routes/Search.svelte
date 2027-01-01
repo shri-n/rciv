@@ -65,7 +65,9 @@
     addingId = hit.mediaId;
     try {
       await api.addMedia(hit.mediaId);
-      hits = hits.map((h) => (h.mediaId === hit.mediaId ? { ...h, inLibrary: true } : h));
+      hits = hits.map((h) =>
+        h.mediaId === hit.mediaId ? { ...h, inLibrary: true, libraryMediaId: h.libraryMediaId ?? h.mediaId } : h,
+      );
       toast(`Added “${hit.title}” to your library`, "success");
     } catch (e) {
       toastError(e);
@@ -75,7 +77,7 @@
   }
 
   function open(hit: SearchHit) {
-    push(`/media/${encodeURIComponent(hit.mediaId)}`);
+    push(`/media/${encodeURIComponent(hit.libraryMediaId ?? hit.mediaId)}`);
   }
 
   // --- manual add -----------------------------------------------------------

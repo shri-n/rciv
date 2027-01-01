@@ -72,6 +72,8 @@ export const api = {
   keyStatus: (): Promise<KeyStatus[]> => commands.keyStatus(),
   setApiKey: (provider: string, value: string) => unwrap(commands.setApiKey(provider, value)),
   clearApiKey: (provider: string) => unwrap(commands.clearApiKey(provider)),
+  importLegacyMediavault: (path: string | null = null) => unwrap(commands.importLegacyMediavault(path)),
+  repairLegacySources: (limit: number | null = null) => unwrap(commands.repairLegacySources(limit)),
   exportJson: () => unwrap(commands.exportJson()),
   exportJsonFile: () => unwrap(commands.exportJsonFile()),
   syncInfo: () => unwrap(commands.syncInfo()),

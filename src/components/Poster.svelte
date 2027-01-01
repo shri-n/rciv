@@ -36,7 +36,8 @@
 
 <div class="poster {klass}" style:background={missing ? gradientFor(title, type) : undefined}>
   {#if !missing}
-    <img src={cover} alt="" loading="lazy" draggable="false" onerror={() => (failed = true)} />
+    <img class="backdrop" src={cover} alt="" aria-hidden="true" loading="lazy" draggable="false" />
+    <img class="cover" src={cover} alt="" loading="lazy" draggable="false" onerror={() => (failed = true)} />
   {:else}
     <div class="fallback" aria-hidden="true">
       <span class="initial">{initial}</span>
@@ -62,13 +63,23 @@
     inset: 0;
     width: 100%;
     height: 100%;
+  }
+  .poster img.backdrop {
+    z-index: 0;
     object-fit: cover;
+    filter: blur(16px) saturate(1.15);
+    transform: scale(1.15);
+    opacity: 0.6;
+  }
+  .poster img.cover {
+    z-index: 1;
+    object-fit: contain;
   }
   .poster::before {
     content: "";
     position: absolute;
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     background: linear-gradient(to bottom, rgba(0, 0, 0, 0.55) 0%, transparent 28%);
     pointer-events: none;
   }
@@ -76,7 +87,7 @@
     content: "";
     position: absolute;
     inset: 0;
-    z-index: 3;
+    z-index: 4;
     border-radius: inherit;
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
     pointer-events: none;
@@ -84,6 +95,7 @@
   .fallback {
     position: absolute;
     inset: 0;
+    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -99,7 +111,7 @@
     position: absolute;
     top: 6%;
     left: 6%;
-    z-index: 2;
+    z-index: 3;
     max-width: 88%;
     overflow: hidden;
     text-overflow: ellipsis;
