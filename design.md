@@ -120,7 +120,7 @@ Store one pointer per session; everything before it counts as done.
 - **Lists:** manual, ranked, smart.
 - **Extras:** Letterboxd/MAL/AniList/Goodreads import, JSON export, tags, favorites, spoiler toggle, duplicate merge, year recap, command palette (Ctrl+K), sync status and "Sync now". Later: release calendar and alerts.
 
-UI mockup canvas: see /mockups folder
+App icon source: `src-tauri/icons/rciv-mark.svg`
 
 ## Setup
 ```bash

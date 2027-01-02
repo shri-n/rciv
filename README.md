@@ -19,6 +19,18 @@ local network.
 
 Everything is local-first: no account, no cloud, and API keys are kept in the OS keychain.
 
+## Demo
+
+<video src="docs/demo.webm" controls muted loop playsinline></video>
+
+## Syncing between Android and PC
+
+While the desktop app is open, it serves sync on your local network (default port `47800`). In
+**Settings → Device sync** on the desktop, copy the address, port and pairing token; on the phone,
+open **Settings → Device sync**, enter them, tap **Save connection**, then **Sync now**. Both
+devices must be on the same network — sync is plain HTTP over LAN, not cloud. See
+[`docs/SYNC.md`](./docs/SYNC.md) for firewall tips and details.
+
 ## Quick start (development)
 
 Prerequisites: Node 20+, Rust 1.92+ and the usual Tauri desktop dependencies for your OS (on Linux:

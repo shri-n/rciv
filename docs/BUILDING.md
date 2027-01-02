@@ -5,12 +5,12 @@ Detailed build and release instructions. For the short version, see the main
 
 ## Icons
 
-App icons come from `mockups/rciv-mark.svg`. After changing the mark, regenerate the desktop and
-Android icon sets (this writes `src-tauri/icons/` and, when the Android project exists, the launcher
-mipmaps under `src-tauri/gen/android`):
+App icons come from `src-tauri/icons/rciv-mark.svg`. After changing the mark, regenerate the desktop
+and Android icon sets (this writes `src-tauri/icons/` and, when the Android project exists, the
+launcher mipmaps under `src-tauri/gen/android`):
 
 ```bash
-npx tauri icon mockups/rciv-mark.svg
+npx tauri icon src-tauri/icons/rciv-mark.svg
 ```
 
 ## Linux desktop
