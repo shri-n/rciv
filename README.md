@@ -21,7 +21,7 @@ Everything is local-first: no account, no cloud, and API keys are kept in the OS
 
 ## Demo
 
-<video src="docs/demo.webm" controls muted loop playsinline></video>
+[▶ Watch the demo](./docs/demo.webm)
 
 ## Syncing between Android and PC
 
