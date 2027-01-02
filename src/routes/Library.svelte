@@ -15,31 +15,31 @@
   import SearchableSelect from "$components/SearchableSelect.svelte";
 
   const kinds = [
-    { id: "all", label: "All types" },
-    { id: "movie", label: "Movies" },
-    { id: "tv", label: "TV Shows" },
-    { id: "anime", label: "Anime" },
-    { id: "manga", label: "Manga" },
-    { id: "book", label: "Books" },
-    { id: "game", label: "Games" },
-    { id: "collection", label: "Collections" },
+    { value: "all", label: "All types" },
+    { value: "movie", label: "Movies" },
+    { value: "tv", label: "TV Shows" },
+    { value: "anime", label: "Anime" },
+    { value: "manga", label: "Manga" },
+    { value: "book", label: "Books" },
+    { value: "game", label: "Games" },
+    { value: "collection", label: "Collections" },
   ];
   const statuses = [
-    { id: "any", label: "Status: Any" },
-    { id: "active", label: "Active" },
-    { id: "planned", label: "Planned" },
-    { id: "paused", label: "Paused" },
-    { id: "completed", label: "Finished" },
-    { id: "dropped", label: "Dropped" },
+    { value: "any", label: "Status: Any" },
+    { value: "active", label: "Active" },
+    { value: "planned", label: "Planned" },
+    { value: "paused", label: "Paused" },
+    { value: "completed", label: "Finished" },
+    { value: "dropped", label: "Dropped" },
   ];
   const sorts = [
-    { id: "recent", label: "Recently updated" },
-    { id: "finished", label: "Date finished" },
-    { id: "added", label: "Date added" },
-    { id: "title", label: "Title A–Z" },
-    { id: "rating", label: "Rating" },
-    { id: "year", label: "Year" },
-    { id: "progress", label: "Progress" },
+    { value: "recent", label: "Sort: Updated" },
+    { value: "finished", label: "Sort: Finished" },
+    { value: "added", label: "Sort: Added" },
+    { value: "title", label: "Sort: Title A–Z" },
+    { value: "rating", label: "Sort: Rating" },
+    { value: "year", label: "Sort: Year" },
+    { value: "progress", label: "Sort: Progress" },
   ];
 
   let kind = $state(libraryState.kind);
@@ -117,8 +117,8 @@
   let loadEpoch = 0;
 
   const hasFilters = $derived(
-    kind !== "all" ||
-      status !== "any" ||
+    (!!kind && kind !== "all") ||
+      (!!status && status !== "any") ||
       favOnly ||
       q.trim() !== "" ||
       !!collectionId ||
@@ -273,19 +273,23 @@
 
   <div class="lib-controls">
     <div class="toolbar">
-      <select class="input-dark tool-select" bind:value={kind} aria-label="Filter by type">
-        {#each kinds as k}
-          <option value={k.id}>{k.label}</option>
-        {/each}
-      </select>
+      <SearchableSelect
+        bind:value={kind}
+        options={kinds}
+        placeholder="All types"
+        ariaLabel="Filter by type"
+        class="lib-tool-search"
+      />
       <button type="button" class={favOnly ? "chip fav-chip active" : "chip fav-chip"} onclick={() => (favOnly = !favOnly)} title="Favorites only">
         <span class="heart">♥</span> Favorites
       </button>
-      <select class="input-dark tool-select" bind:value={status} aria-label="Filter by status">
-        {#each statuses as s}
-          <option value={s.id}>{s.label}</option>
-        {/each}
-      </select>
+      <SearchableSelect
+        bind:value={status}
+        options={statuses}
+        placeholder="Status: Any"
+        ariaLabel="Filter by status"
+        class="lib-tool-search"
+      />
       <SearchableSelect
         bind:value={collectionId}
         options={collectionOptions}
@@ -300,11 +304,13 @@
         ariaLabel="Filter by personal tag"
         class="lib-tool-search"
       />
-      <select class="input-dark tool-select" bind:value={sort} aria-label="Sort by">
-        {#each sorts as s}
-          <option value={s.id}>Sort: {s.label}</option>
-        {/each}
-      </select>
+      <SearchableSelect
+        bind:value={sort}
+        options={sorts}
+        placeholder="Sort: Updated"
+        ariaLabel="Sort by"
+        class="lib-tool-search"
+      />
       <div class="lib-search">
         <span class="search-ico"><Icon name="search" size={15} /></span>
         <input
@@ -414,10 +420,19 @@
     color: var(--on-accent);
   }
   .toolbar {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 0.5rem;
     align-items: center;
+  }
+  .fav-chip {
+    width: 100%;
+    min-width: 0;
+    height: 38px;
+    justify-content: center;
+    padding-top: 0;
+    padding-bottom: 0;
+    font-size: 12px;
   }
   .fav-chip .heart {
     color: var(--accent);
@@ -425,22 +440,10 @@
   .fav-chip.active .heart {
     color: var(--on-accent);
   }
-  .tool-select {
-    width: auto;
-    max-width: 100%;
-    min-width: 0;
-    height: 38px;
-    padding-top: 0;
-    padding-bottom: 0;
-    padding-left: 0.85rem;
-    font-size: 12px;
-    background-color: var(--chip);
-    border-color: transparent;
-  }
   .fade-up :global(.searchable-select.lib-tool-search) {
-    flex: 0 1 170px;
-    width: 170px;
-    min-width: 120px;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
   }
   .fade-up :global(.searchable-select.lib-tool-search .field input) {
     height: 38px;
@@ -454,7 +457,8 @@
     position: relative;
     display: flex;
     align-items: center;
-    margin-left: auto;
+    margin-left: 0;
+    width: 100%;
     min-width: 0;
   }
   .search-ico {
@@ -466,7 +470,7 @@
     pointer-events: none;
   }
   .search-input {
-    width: 210px;
+    width: 100%;
     max-width: 100%;
     height: 38px;
     padding: 0 0.8rem 0 2.1rem;
@@ -517,33 +521,20 @@
     text-align: center;
     padding: 2.4rem 1.25rem;
   }
+  @media (max-width: 1023px) {
+    .toolbar {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .lib-search {
+      grid-column: span 2;
+    }
+  }
   @media (max-width: 639px) {
     .toolbar {
-      display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.5rem;
-    }
-    .tool-select {
-      width: 100%;
-    }
-    .fade-up :global(.searchable-select.lib-tool-search) {
-      flex: 1 1 auto;
-      width: 100%;
-    }
-    .fav-chip {
-      height: 38px;
-      justify-content: center;
-      padding-top: 0;
-      padding-bottom: 0;
-      font-size: 12px;
     }
     .lib-search {
       grid-column: 1 / -1;
-      margin-left: 0;
-      width: 100%;
-    }
-    .search-input {
-      width: 100%;
     }
   }
 </style>

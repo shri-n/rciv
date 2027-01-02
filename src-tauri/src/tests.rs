@@ -587,7 +587,14 @@ fn demo_seed_drives_every_query() {
         .find(|x| x.card.title == "Piranesi")
         .unwrap();
     assert_eq!(piranesi.quick_step, 10);
-    assert_eq!(piranesi.progress_label, "p 143/272");
+    assert_eq!(piranesi.progress_label, "p 143 of 272");
+
+    let berserk = home
+        .continue_items
+        .iter()
+        .find(|x| x.card.title == "Berserk")
+        .unwrap();
+    assert_eq!(berserk.progress_label, "ch 97 of 364");
 
     let cards = library::library(
         &c,
@@ -1177,12 +1184,12 @@ fn home_continue_order_is_stable_by_added_at() {
     let titles = |c: &Connection| -> Vec<String> {
         library::home(c).unwrap().continue_items.into_iter().map(|i| i.card.title).collect()
     };
-    assert_eq!(titles(&c), vec!["First", "Second", "Third"]);
+    assert_eq!(titles(&c), vec!["Third", "Second", "First"]);
 
     // Logging progress on the last-added title must not reorder the list.
     let third_session = library::detail(&c, &d).unwrap().session.unwrap().id;
     progress::log_progress(&c, &third_session, 10, None, None, None).unwrap();
-    assert_eq!(titles(&c), vec!["First", "Second", "Third"]);
+    assert_eq!(titles(&c), vec!["Third", "Second", "First"]);
 }
 
 #[test]

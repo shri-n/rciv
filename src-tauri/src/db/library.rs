@@ -378,12 +378,12 @@ pub fn home(conn: &Connection) -> Result<HomeView, String> {
             next_label,
         });
     }
-    // Keep Continue in the order titles were added so logging progress does not
-    // make cards jump around on the home screen.
+    // Show the most recently added titles first. Sorting by added_at keeps the
+    // order stable when logging progress on the home screen.
     continue_items.sort_by(|a, b| {
-        a.card
+        b.card
             .added_at
-            .cmp(&b.card.added_at)
+            .cmp(&a.card.added_at)
             .then_with(|| a.card.title.cmp(&b.card.title))
     });
     continue_items.truncate(12);

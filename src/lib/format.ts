@@ -122,6 +122,19 @@ export function rewatchLabel(kind: string | null | undefined): string {
   }
 }
 
+/** Wording for the "log progress through…" action, keyed to what you do with it. */
+export function throughActionLabel(kind: string | null | undefined): string {
+  switch (kind) {
+    case "book":
+    case "manga":
+      return "Read to…";
+    case "game":
+      return "Played to…";
+    default:
+      return "Watched through…";
+  }
+}
+
 export function statusLabel(status: string | null | undefined): string {
   switch (status) {
     case "planned":

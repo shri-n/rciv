@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import { push } from "svelte-spa-router";
   import {
     api,
@@ -22,9 +21,11 @@
     fromDateInput,
     kindLabel,
     rewatchLabel,
+    statusColor,
     statusLabel,
     tagKindLabel,
     tagKindOrder,
+    throughActionLabel,
     toDateInput,
     todayInput,
     trimmed,
@@ -35,6 +36,7 @@
   import ProgressBar from "$components/ProgressBar.svelte";
   import Stars from "$components/Stars.svelte";
   import NoteDialog from "$components/NoteDialog.svelte";
+  import OutlineButton from "$components/OutlineButton.svelte";
   import DateField from "$components/DateField.svelte";
   import SearchableSelect from "$components/SearchableSelect.svelte";
   import { detailOrigin } from "$lib/nav.svelte";
@@ -48,7 +50,23 @@
   let tab = $state<"about" | "journey" | "review" | "children">("about");
   let busy = $state(false);
   let confirmRemove = $state(false);
-  let heroActionsEl = $state<HTMLElement | null>(null);
+  let progressBarWidth = $state(0);
+  const isAndroid = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+  let actionMenuOpen = $state(false);
+  let statusValue = $state("planned");
+  let overviewExpanded = $state(false);
+  let expandedTagGroups = $state<Record<string, boolean>>({});
+
+  const statusOptions = [
+    { value: "planned", label: "Planned" },
+    { value: "active", label: "Active" },
+    { value: "paused", label: "Paused" },
+    { value: "dropped", label: "Dropped" },
+    { value: "completed", label: "Finished" },
+  ];
+  const childKindOptions = ["movie", "tv", "anime", "manga", "book", "game", "comic"].map(
+    (k) => ({ value: k, label: kindLabel(k) }),
+  );
   let memberOf = $state<CollectionLink[]>([]);
   let memberLoading = $state(false);
   let revealed = $state<Record<string, boolean>>({});
@@ -143,30 +161,74 @@
     }
     switch (media?.unit) {
       case "ep":
-        return `E ${progress.watched}/${progress.total ?? "?"}`;
+        return `E ${progress.watched} of ${progress.total ?? "?"}`;
       case "pg":
-        return `p ${progress.watched}/${progress.total ?? "?"}`;
+        return `p ${progress.watched} of ${progress.total ?? "?"}`;
       case "ch":
-        return `Ch ${progress.watched}/${progress.total ?? "?"}`;
+        return `ch ${progress.watched} of ${progress.total ?? "?"}`;
       case "h":
-        return `${progress.watched}h/${progress.total ?? "?"}`;
+        return `${progress.watched} of ${progress.total ?? "?"} h`;
       case "min":
         return progress.watched > 0 ? "Watched" : `Not started · ${media?.total ?? "?"} min`;
       default:
-        return `${progress.watched}/${progress.total ?? "?"}`;
+        return `${progress.watched} of ${progress.total ?? "?"}`;
     }
   });
 
-  const heroProgressTitle = $derived.by(() => {
+  const segmentedSeasons = $derived.by(() => {
+    if (seasons.length <= 1 || seasons.length > 12) return false;
+    if (progressBarWidth <= 0) return true;
+    const segmentWidth = (progressBarWidth - (seasons.length - 1) * 4) / seasons.length;
+    return segmentWidth >= 16;
+  });
+
+  const progressPrimary = $derived.by(() => {
     if (!progress) return "";
     if (seasons.length > 0) {
       const cur = currentSeason;
-      return cur
-        ? `Season ${cur.season} · Episode ${cur.position} of ${cur.total ?? "?"} — overall ${progress.watched}/${progress.total ?? "?"}`
-        : `Overall ${progress.watched}/${progress.total ?? "?"}`;
+      const seasonNum = cur?.season ?? progress.currentSeason ?? 1;
+      if (!segmentedSeasons && seasons.length > 1) return `Season ${seasonNum} of ${seasons.length}`;
+      if (cur) {
+        const ep = Math.min(cur.position + (cur.done ? 0 : 1), cur.total ?? cur.position);
+        return cur.total != null
+          ? `Season ${cur.season} · ${ep} of ${cur.total}`
+          : `Season ${cur.season}`;
+      }
+      return `Season ${seasonNum}`;
     }
     return progressSummary;
   });
+
+  const progressSecondary = $derived.by(() => {
+    if (!progress) return "";
+    if (seasons.length > 0) return `${progress.watched} of ${progress.total ?? "?"} overall`;
+    return progress.nextLabel ? `Next up: ${progress.nextLabel}` : "";
+  });
+
+  const overviewLong = $derived((media?.overview?.length ?? 0) > 280);
+
+  function sourceBadge(source: string): string {
+    switch (source) {
+      case "tmdb":
+        return "TMDB";
+      case "anilist":
+        return "AniList";
+      case "googlebooks":
+        return "Google Books";
+      case "openlibrary":
+        return "Open Library";
+      case "rawg":
+        return "RAWG";
+      case "custom":
+        return "Local";
+      default:
+        return source;
+    }
+  }
+
+  function toggleTagGroup(kind: string) {
+    expandedTagGroups = { ...expandedTagGroups, [kind]: !expandedTagGroups[kind] };
+  }
 
   function sourceNote(source: string): string {
     switch (source) {
@@ -208,7 +270,9 @@
         d = res;
         if (initializedFor !== id) {
           initializedFor = id;
-          tab = res.entry ? "journey" : "about";
+          tab = "about";
+          overviewExpanded = false;
+          expandedTagGroups = {};
         }
       })
       .catch((e) => {
@@ -254,6 +318,34 @@
   }
 
   // --- status / library actions --------------------------------------------
+  $effect(() => {
+    statusValue = entry?.status ?? "planned";
+  });
+
+  function chooseStatus(choice: { value: string }) {
+    const next = choice.value;
+    if (!entry || next === entry.status) return;
+    if (next === "active" && (!session || session.status === "completed")) {
+      statusValue = entry.status;
+      openStart(session?.status === "completed");
+    } else if (next === "completed") {
+      statusValue = entry.status;
+      openComplete();
+    } else {
+      void setStatus(next);
+    }
+  }
+
+  function toggleActionMenu(e: MouseEvent) {
+    e.stopPropagation();
+    actionMenuOpen = !actionMenuOpen;
+  }
+
+  function pickAction(action: () => void) {
+    actionMenuOpen = false;
+    action();
+  }
+
   async function setStatus(status: string, at: number | null = null) {
     if (busy) return;
     busy = true;
@@ -756,10 +848,12 @@
   let newChildTitle = $state("");
   let newChildKind = $state("movie");
   let childBusy = $state(false);
+  let addCollectionItemOpen = $state(false);
   let newSeasonNumber = $state("");
   let newSeasonTitle = $state("");
   let newSeasonEpisodes = $state("");
   let seasonBusy = $state(false);
+  let addSeasonOpen = $state(false);
   let removingChildId = $state<string | null>(null);
   let dragChildId = $state<string | null>(null);
   let dragOverChildId = $state<string | null>(null);
@@ -885,12 +979,24 @@
     }
   }
 
+  function openAddCollectionItem() {
+    addChildId = "";
+    newChildTitle = "";
+    newChildKind = "movie";
+    addCollectionItemOpen = true;
+    if (cardsLoadedFor !== mediaId) {
+      cardsLoadedFor = mediaId;
+      void loadLibraryCards();
+    }
+  }
+
   async function addExistingChild() {
     if (!addChildId || childBusy || !media) return;
     childBusy = true;
     try {
       await api.linkChild(mediaId, addChildId, "collection", null, null);
       addChildId = "";
+      addCollectionItemOpen = false;
       await reload();
       toast("Added to collection", "success");
     } catch (e) {
@@ -916,6 +1022,7 @@
         genres: [],
       });
       newChildTitle = "";
+      addCollectionItemOpen = false;
       await reload();
       cardsLoadedFor = "";
       toast("Created and added to collection", "success");
@@ -924,6 +1031,13 @@
     } finally {
       childBusy = false;
     }
+  }
+
+  function openAddSeason() {
+    newSeasonNumber = "";
+    newSeasonTitle = "";
+    newSeasonEpisodes = "";
+    addSeasonOpen = true;
   }
 
   async function addCustomSeason() {
@@ -957,6 +1071,7 @@
       newSeasonNumber = "";
       newSeasonTitle = "";
       newSeasonEpisodes = "";
+      addSeasonOpen = false;
       await reload();
       toast("Season added", "success");
     } catch (e) {
@@ -1109,18 +1224,12 @@
     }
   }
 
-  async function toggleTags(scrollToActions = false) {
+  function toggleTags() {
     tagsOpen = !tagsOpen;
     listsOpen = false;
     collectionsOpen = false;
     tagSelect = "";
-    if (tagsOpen) {
-      void loadPersonalTags();
-      if (scrollToActions) {
-        await tick();
-        heroActionsEl?.scrollIntoView({ block: "start", behavior: "smooth" });
-      }
-    }
+    if (tagsOpen) void loadPersonalTags();
   }
 
   function openPersonalTag(name: string) {
@@ -1207,15 +1316,21 @@
     }
   }
 
-  const latestReview = $derived(d?.reviews?.length ? d.reviews[d.reviews.length - 1] : null);
   const lastActivity = $derived(
     d && d.events.length > 0 ? d.events[d.events.length - 1].at : null,
   );
   const canRewatch = $derived(
     !!entry && !!session && (session.status === "completed" || session.status === "dropped"),
   );
-  const throughLabel = $derived(media?.type === "book" ? "Read through…" : "Watched through…");
+  const throughLabel = $derived(throughActionLabel(media?.type));
 </script>
+
+<svelte:window
+  onclick={() => (actionMenuOpen = false)}
+  onkeydown={(e: KeyboardEvent) => {
+    if (e.key === "Escape") actionMenuOpen = false;
+  }}
+/>
 
 {#if loading && !d}
   <div class="muted text-center py-10">Loading…</div>
@@ -1235,185 +1350,181 @@
         <Poster cover={media.cover} title={media.title} type={media.type} class="w-full aspect-[2/3] rounded-2xl shadow-[0_18px_40px_rgba(0,0,0,0.35)]" />
       </div>
       <div class="hero-info">
-        <h1 class="hero-title">{media.title}</h1>
+        <div class="hero-title-row">
+          <h1 class="hero-title">{media.title}</h1>
+          {#if session?.rating != null}
+            <div class="rating-pill" title={`${fmtNumber(session.rating)} / 5`}>
+              <Stars value={session.rating} size="0.9rem" label={false} />
+              <span>{fmtNumber(session.rating)}</span>
+            </div>
+          {/if}
+        </div>
         <div class="hero-meta">{heroMeta}</div>
 
-        <div class="hero-actions" bind:this={heroActionsEl}>
+        <div class={isAndroid ? "hero-actions android" : "hero-actions"}>
           {#if entry}
             <div class="status-wrap">
-              <select
-                class="status-select"
-                aria-label="Status"
-                value={entry.status}
-                disabled={busy}
-                onchange={(e) => {
-                  const next = e.currentTarget.value;
-                  if (next === "active" && (!session || session.status === "completed")) {
-                    e.currentTarget.value = entry.status;
-                    openStart(session?.status === "completed");
-                  } else if (next === "completed") {
-                    e.currentTarget.value = entry.status;
-                    openComplete();
-                  } else {
-                    void setStatus(next);
-                  }
-                }}
-              >
-                <option value="planned">Planned</option>
-                <option value="active">Active</option>
-                <option value="paused">Paused</option>
-                <option value="dropped">Dropped</option>
-                <option value="completed">Finished</option>
-              </select>
-              <Icon name="chevron-down" size={15} class="absolute right-3 text-[var(--accent-soft)] pointer-events-none" />
+              <SearchableSelect
+                bind:value={statusValue}
+                options={statusOptions}
+                ariaLabel="Status"
+                onchoose={chooseStatus}
+              />
             </div>
-            {#if session?.rating != null}
-              <div class="rating-pill" title={`${fmtNumber(session.rating)} / 5`}>
-                <Stars value={session.rating} size="0.95rem" label={false} />
-                <span>{fmtNumber(session.rating)}</span>
+            {#if isAndroid}
+              <OutlineButton
+                size="md"
+                class="android-fav"
+                variant={entry.favorite ? "accent" : "default"}
+                onclick={toggleFavorite}
+                disabled={busy}
+              >
+                <Icon name="heart" size={15} /> {entry.favorite ? "Favorited" : "Favorite"}
+              </OutlineButton>
+              <div class="hero-more-wrap">
+                <button
+                  type="button"
+                  class="hero-more"
+                  aria-label="More actions"
+                  aria-haspopup="menu"
+                  aria-expanded={actionMenuOpen}
+                  onclick={toggleActionMenu}
+                >
+                  ⋯
+                </button>
+                {#if actionMenuOpen}
+                  <div class="hero-menu" role="menu">
+                    <button type="button" role="menuitem" class="hero-menu-item" onclick={() => pickAction(toggleLists)}>
+                      <Icon name="plus" size={15} /> List
+                    </button>
+                    {#if media.type !== "collection"}
+                      <button type="button" role="menuitem" class="hero-menu-item" onclick={() => pickAction(toggleCollections)}>
+                        <Icon name="lists" size={15} /> Collection
+                      </button>
+                    {/if}
+                    <button type="button" role="menuitem" class="hero-menu-item" onclick={() => pickAction(toggleTags)}>
+                      <Icon name="bookmark" size={15} /> Tags
+                    </button>
+                    {#if canAddSeasons}
+                      <button type="button" role="menuitem" class="hero-menu-item" onclick={() => pickAction(openAddSeason)}>
+                        <Icon name="plus" size={15} /> Add season
+                      </button>
+                    {/if}
+                    <button type="button" role="menuitem" class="hero-menu-item" onclick={() => pickAction(openEdit)}>
+                      <Icon name="note" size={15} /> Edit
+                    </button>
+                  </div>
+                {/if}
               </div>
-            {/if}
-            <button type="button" class="chip" onclick={toggleLists} title="Add to a list">
-              <Icon name="plus" size={15} /> List
-            </button>
-            {#if media.type !== "collection"}
-              <button type="button" class="chip" onclick={toggleCollections} title="Add to a collection">
-                <Icon name="lists" size={15} /> Collection
-              </button>
-            {/if}
-            <button type="button" class="chip" onclick={() => toggleTags()} title="Add or remove personal tags">
-              <Icon name="bookmark" size={15} /> Tags
-            </button>
-            <button type="button" class="chip" onclick={openEdit} title="Edit title, poster and other details">
-              <Icon name="note" size={15} /> Edit
-            </button>
-            <button type="button" class={entry.favorite ? "chip fav-btn faved" : "chip fav-btn"} onclick={toggleFavorite} disabled={busy}>
-              <Icon name="heart" size={15} /> {entry.favorite ? "Favorited" : "Favorite"}
-            </button>
-            {#if media.type !== "collection"}
-              <button type="button" class="btn-amber log-btn" onclick={doQuickLog} disabled={busy}>{quickLabel}</button>
+            {:else}
+              <OutlineButton size="md" onclick={toggleLists} title="Add to a list">
+                <Icon name="plus" size={15} /> List
+              </OutlineButton>
+              {#if media.type !== "collection"}
+                <OutlineButton size="md" onclick={toggleCollections} title="Add to a collection">
+                  <Icon name="lists" size={15} /> Collection
+                </OutlineButton>
+              {/if}
+              <OutlineButton size="md" onclick={toggleTags} title="Add or remove personal tags">
+                <Icon name="bookmark" size={15} /> Tags
+              </OutlineButton>
+              {#if canAddSeasons}
+                <OutlineButton size="md" onclick={openAddSeason} title="Add a local season">
+                  <Icon name="plus" size={15} /> Add season
+                </OutlineButton>
+              {/if}
+              <OutlineButton size="md" onclick={openEdit} title="Edit title, poster and other details">
+                <Icon name="note" size={15} /> Edit
+              </OutlineButton>
+              <OutlineButton
+                size="md"
+                variant={entry.favorite ? "accent" : "default"}
+                onclick={toggleFavorite}
+                disabled={busy}
+              >
+                <Icon name="heart" size={15} /> {entry.favorite ? "Favorited" : "Favorite"}
+              </OutlineButton>
             {/if}
           {:else}
             <button type="button" class="btn-amber" onclick={addToLibrary} disabled={busy}>
               <Icon name="plus" size={17} /> {busy ? "Adding…" : "Add to library"}
             </button>
-            <button type="button" class="chip" onclick={openEdit} title="Edit title, poster and other details">
-              <Icon name="note" size={15} /> Edit
-            </button>
+            {#if isAndroid}
+              <div class="hero-more-wrap">
+                <button
+                  type="button"
+                  class="hero-more"
+                  aria-label="More actions"
+                  aria-haspopup="menu"
+                  aria-expanded={actionMenuOpen}
+                  onclick={toggleActionMenu}
+                >
+                  ⋯
+                </button>
+                {#if actionMenuOpen}
+                  <div class="hero-menu" role="menu">
+                    <button type="button" role="menuitem" class="hero-menu-item" onclick={() => pickAction(openEdit)}>
+                      <Icon name="note" size={15} /> Edit
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {:else}
+              <OutlineButton size="md" onclick={openEdit} title="Edit title, poster and other details">
+                <Icon name="note" size={15} /> Edit
+              </OutlineButton>
+            {/if}
           {/if}
         </div>
 
-        {#if listsOpen && entry}
-          <div class="list-picker panel fade-up">
-            {#if allLists.length === 0}
-              <span class="muted text-sm">No lists yet.</span>
-              <button type="button" class="chip" onclick={() => push("/lists")}>Create a list</button>
-            {:else}
-              <span class="muted text-sm">Add to:</span>
-              {#each allLists as l (l.id)}
-                <button type="button" class="chip" disabled={addingList === l.id} onclick={() => addToList(l.id)}>
-                  {l.name}
-                </button>
-              {/each}
-            {/if}
-          </div>
-        {/if}
-
-        {#if collectionsOpen && entry}
-          <div class="list-picker tag-picker panel fade-up">
-            <span class="muted text-sm">Collections</span>
-            {#if attachedCollections.length === 0}
-              <span class="muted text-sm">Not in any collection yet — search or create one below.</span>
-            {:else}
-              {#each attachedCollections as link (link.id)}
-                <span class="chip personal-tag-edit">
-                  {link.name}
-                  <span class="cc-count">{link.done}/{link.total}</span>
-                  <button
-                    type="button"
-                    class="tag-remove-btn"
-                    onclick={() => toggleCollection(link)}
-                    disabled={collectionBusy === link.id}
-                    aria-label={`Remove from ${link.name}`}
-                    title="Remove from collection"
-                  >
-                    <Icon name="x" size={12} />
-                  </button>
-                </span>
-              {/each}
-            {/if}
-            <div class="tag-select-row">
-              <SearchableSelect
-                bind:value={collectionSelect}
-                options={collectionOptions}
-                placeholder="Search or create a collection…"
-                ariaLabel="Search or create a collection"
-                creatable
-                createPrefix="Create collection"
-                onchoose={handleCollectionChoice}
-              />
-            </div>
-          </div>
-        {/if}
-
-        {#if tagsOpen && entry}
-          <div class="list-picker tag-picker panel fade-up">
-            <span class="muted text-sm">Personal tags</span>
-            {#if d.personalTags.length === 0}
-              <span class="muted text-sm">No personal tags yet — search or create one below.</span>
-            {:else}
-              {#each d.personalTags as t (t)}
-                <span class="chip personal-tag-edit">
-                  {t}
-                  <button
-                    type="button"
-                    class="tag-remove-btn"
-                    onclick={() => removePersonalTag(t)}
-                    disabled={tagBusy}
-                    aria-label={`Remove tag ${t}`}
-                    title="Remove tag"
-                  >
-                    <Icon name="x" size={12} />
-                  </button>
-                </span>
-              {/each}
-            {/if}
-            <div class="tag-select-row">
-              <SearchableSelect
-                bind:value={tagSelect}
-                options={personalTagOptions}
-                placeholder="Search or create a tag…"
-                ariaLabel="Search or create a personal tag"
-                creatable
-                createPrefix="Create tag"
-                onchoose={handleTagChoice}
-              />
-            </div>
-          </div>
-        {/if}
-
-        {#if progress && entry && !(media.type === "collection" && (progress.total ?? 0) === 0)}
-          <div class="progress-block">
-            <div class="progress-line">
-              <span>{heroProgressTitle}</span>
-              {#if progress.nextLabel}
-                <span class="next-up">Next up: {progress.nextLabel}</span>
+        {#if entry && progress && !(media.type === "collection" && (progress.total ?? 0) === 0)}
+          <section class="progress-panel panel">
+            <div class="progress-head">
+              <span class="progress-current">{progressPrimary}</span>
+              {#if progressSecondary}
+                <span class="progress-overall">{progressSecondary}</span>
               {/if}
             </div>
-            <ProgressBar percent={progress.percent} height={7} />
-            {#if seasons.length > 1}
-              <div class="seg-bar" aria-hidden="true">
-                {#each seasons as s (s.season)}
-                  <div class="seg" style:flex-grow={s.total && s.total > 0 ? s.total : 1}>
-                    <div
-                      class={s.current ? "seg-fill current" : "seg-fill"}
-                      style:width={`${s.total && s.total > 0 ? Math.min(100, (s.watched / s.total) * 100) : 0}%`}
-                    ></div>
-                  </div>
-                {/each}
+            <div class="progress-bar-wrap" bind:clientWidth={progressBarWidth}>
+              {#if segmentedSeasons}
+                <div class="seg-bar" aria-hidden="true">
+                  {#each seasons as s (s.season)}
+                    <div class={s.current ? "seg current" : "seg"} style:flex-grow={s.total && s.total > 0 ? s.total : 1}>
+                      <div
+                        class={s.current ? "seg-fill current" : "seg-fill"}
+                        style:width={`${s.total && s.total > 0 ? Math.min(100, (s.watched / s.total) * 100) : 0}%`}
+                      ></div>
+                    </div>
+                  {/each}
+                </div>
+              {:else}
+                <ProgressBar percent={progress.percent} height={7} />
+              {/if}
+            </div>
+
+            {#if media.type !== "collection"}
+              <div class="progress-actions">
+                {#if !session}
+                  <button type="button" class="btn-amber" onclick={doQuickLog} disabled={busy}>{quickLabel || "Start"}</button>
+                  <button type="button" class="btn-ghost" onclick={openComplete} disabled={busy}>Mark finished</button>
+                {:else if session.status === "completed"}
+                  <button type="button" class="btn-ghost" onclick={openNote}><Icon name="note" size={14} /> Note</button>
+                  {#if canRewatch}
+                    <button type="button" class="btn-amber" onclick={rewatch} disabled={busy}>↻ {rewatchLabel(media.type)}</button>
+                  {/if}
+                {:else}
+                  <button type="button" class="btn-amber" onclick={doQuickLog} disabled={busy}>{quickLabel}</button>
+                  <button type="button" class="btn-ghost" onclick={() => openThrough()} disabled={busy}>{throughLabel}</button>
+                  <button type="button" class="btn-ghost" onclick={openNote} disabled={busy}><Icon name="note" size={14} /> Note</button>
+                  {#if seasons.length > 0 && currentSeason && currentSeason.total}
+                    <button type="button" class="btn-ghost" onclick={() => finishSeason(currentSeason)} disabled={busy}>
+                      Finish season {currentSeason.season}
+                    </button>
+                  {/if}
+                {/if}
               </div>
             {/if}
-          </div>
+          </section>
         {/if}
       </div>
     </div>
@@ -1437,17 +1548,56 @@
       <div class="about-grid fade-up">
         <div class="panel about-main">
           <h2 class="panel-title">About</h2>
+          {#if entry}
+            <div class="stat-tiles">
+              <div class="stat-tile">
+                <span class="stat-icon"><Icon name="calendar" size={15} /></span>
+                <span class="stat-copy">
+                  <span class="fact-label">Added</span>
+                  <span class="fact-value">{fmtDate(entry.addedAt)}</span>
+                </span>
+              </div>
+              <div class="stat-tile">
+                <span class="stat-icon"><span class="status-dot" style:background={statusColor(entry.status)}></span></span>
+                <span class="stat-copy">
+                  <span class="fact-label">Status</span>
+                  <span class="fact-value">{statusLabel(entry.status)}</span>
+                </span>
+              </div>
+              {#if media.externalRating != null}
+                <div class="stat-tile">
+                  <span class="stat-icon stat-star">★</span>
+                  <span class="stat-copy">
+                    <span class="fact-label">Community score</span>
+                    <span class="fact-value">{fmtNumber(media.externalRating)}</span>
+                  </span>
+                </div>
+              {/if}
+            </div>
+          {/if}
           {#if media.overview}
-            <p class="overview">{media.overview}</p>
+            <div class={overviewLong && !overviewExpanded ? "overview-wrap clamped" : "overview-wrap"}>
+              <p class="overview">{media.overview}</p>
+            </div>
+            {#if overviewLong}
+              <div class="overview-toggle">
+                <OutlineButton onclick={() => (overviewExpanded = !overviewExpanded)}>
+                  {overviewExpanded ? "Show less" : "Read more"}
+                </OutlineButton>
+              </div>
+            {/if}
           {:else}
             <p class="muted text-sm">No description available yet.</p>
           {/if}
           {#if entry || tagGroups.length > 0}
             <div class="tag-groups">
               {#if entry}
-                <div class="tag-group personal-tag-group">
-                  <span class="tag-kind">Personal tags</span>
-                  <div class="tag-list">
+                <div class="tag-section personal-tag-group">
+                  <div class="tag-heading">
+                    <span class="tag-kind">Personal tags</span>
+                    <span class="tag-count">{d.personalTags.length}</span>
+                  </div>
+                  <div class="tag-list expanded">
                     {#each d.personalTags as t (t)}
                       <button
                         type="button"
@@ -1461,19 +1611,32 @@
                     <button
                       type="button"
                       class="tag-chip add-tag-chip"
-                      onclick={() => toggleTags(true)}
+                      onclick={toggleTags}
                       title="Add or remove personal tags"
                     >
                       <Icon name="plus" size={11} /> {d.personalTags.length ? "Edit tags" : "Add tag"}
                     </button>
                   </div>
+                  {#if d.personalTags.length === 0}
+                    <p class="tag-empty muted text-sm">No personal tags yet — add one to organize your library.</p>
+                  {/if}
                 </div>
               {/if}
               {#each tagGroups as group (group.kind)}
-                <div class="tag-group">
-                  <span class="tag-kind">{group.label}</span>
-                  <div class="tag-list">
-                    {#each group.tags as t (`${t.kind}:${t.name}`)}
+                <div class="tag-section">
+                  <div class="tag-heading">
+                    <span class="tag-kind">{group.label}</span>
+                    <span class="tag-count">{group.tags.length}</span>
+                    {#if group.tags.length > 8}
+                      <span class="tag-more">
+                        <OutlineButton onclick={() => toggleTagGroup(group.kind)}>
+                          {expandedTagGroups[group.kind] ? "Show less" : "Show all"}
+                        </OutlineButton>
+                      </span>
+                    {/if}
+                  </div>
+                  <div class={expandedTagGroups[group.kind] ? "tag-list expanded" : "tag-list"}>
+                    {#each expandedTagGroups[group.kind] ? group.tags : group.tags.slice(0, 8) as t (`${t.kind}:${t.name}`)}
                       <button
                         type="button"
                         class="tag-chip"
@@ -1497,22 +1660,6 @@
             </div>
           {/if}
           {#if entry}
-            <div class="entry-facts">
-              <div class="fact">
-                <span class="fact-label">Added</span>
-                <span class="fact-value">{fmtDate(entry.addedAt)}</span>
-              </div>
-              <div class="fact">
-                <span class="fact-label">Status</span>
-                <span class="fact-value">{statusLabel(entry.status)}</span>
-              </div>
-              {#if media.externalRating != null}
-                <div class="fact">
-                  <span class="fact-label">Community score</span>
-                  <span class="fact-value">{fmtNumber(media.externalRating)}</span>
-                </div>
-              {/if}
-            </div>
             <div class="remove-zone">
               {#if confirmRemove}
                 <div class="remove-confirm-text">
@@ -1528,9 +1675,9 @@
                 <button type="button" class="btn-ghost danger" onclick={removeFromLibrary} disabled={busy}>Remove</button>
                 <button type="button" class="btn-ghost" onclick={() => { confirmRemove = false; memberOf = []; }}>Cancel</button>
               {:else}
-                <button type="button" class="text-btn danger-text" onclick={askRemove}>
+                <OutlineButton variant="danger" onclick={askRemove}>
                   <Icon name="trash" size={15} /> Remove from library
-                </button>
+                </OutlineButton>
               {/if}
             </div>
           {/if}
@@ -1551,7 +1698,7 @@
             </div>
           {/if}
           <div class="panel side-card">
-            <h3 class="side-title">Source</h3>
+            <h3 class="side-title source-title">Source <span class="source-badge">{sourceBadge(media.source)}</span></h3>
             <p class="muted text-sm source-note">{sourceNote(media.source)}</p>
             {#if media.edited}
               <p class="edited-note">Locally edited — the original imported data can be restored from Edit.</p>
@@ -1573,7 +1720,7 @@
             <div class="timeline">
               {#each d.events as ev (ev.id)}
                 <div class={ev.type === "finished" ? "tl-row highlight finished" : ev.type === "progress" ? "tl-row highlight" : "tl-row"}>
-                  <div class="tl-date">{fmtDate(ev.at, { month: "short", day: "numeric" })}</div>
+                  <div class="tl-date">{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</div>
                   <div class="tl-rail"><span class={ev.type === "finished" || ev.type === "progress" ? "tl-dot hl" : "tl-dot"}></span></div>
                   <div class="tl-body">
                     <div class="tl-line">
@@ -1592,10 +1739,7 @@
                       <p class="tl-note">{ev.note}</p>
                     {/if}
                     <div class="tl-time">
-                      <span>{fmtDate(ev.at, { month: "short", day: "numeric", year: "numeric" })}</span>
-                      <button
-                        type="button"
-                        class="tl-date-btn"
+                      <OutlineButton
                         onclick={() => {
                           if (ev.type === "progress") openProgressEdit(ev);
                           else if (ev.type === "note") openNoteEdit(ev);
@@ -1604,40 +1748,31 @@
                         title="Edit this event"
                       >
                         Edit
-                      </button>
+                      </OutlineButton>
                       {#if eventConfirmId === ev.id}
                         <span class="tl-confirm">Delete this event?</span>
-                        <button
-                          type="button"
-                          class="tl-date-btn danger"
+                        <OutlineButton
+                          variant="danger"
                           onclick={() => removeEvent(ev)}
                           disabled={eventDeleteBusy === ev.id}
                         >
                           {eventDeleteBusy === ev.id ? "Deleting…" : "Yes"}
-                        </button>
-                        <button type="button" class="tl-date-btn" onclick={() => (eventConfirmId = null)}>
-                          No
-                        </button>
+                        </OutlineButton>
+                        <OutlineButton onclick={() => (eventConfirmId = null)}>No</OutlineButton>
                       {:else}
-                        <button
-                          type="button"
-                          class="tl-date-btn danger"
+                        <OutlineButton
+                          variant="danger"
                           onclick={() => (eventConfirmId = ev.id)}
                           title="Delete this event"
                         >
                           Delete
-                        </button>
+                        </OutlineButton>
                       {/if}
                     </div>
                   </div>
                 </div>
               {/each}
             </div>
-            {#if !session && media.type === "collection"}
-              <div class="tl-actions">
-                <button type="button" class="btn-ghost" onclick={() => (tab = "children")}>Manage items</button>
-              </div>
-            {/if}
           {:else if !session && media.type === "collection"}
             <div class="no-session">
               <p class="muted text-sm">
@@ -1650,100 +1785,25 @@
             </div>
           {:else if !session}
             <div class="no-session">
-              <p class="muted text-sm">You haven’t started this yet.</p>
-              <div class="flex gap-2 flex-wrap mt-3">
-                <button type="button" class="btn-amber" onclick={() => openStart()} disabled={busy}>Start</button>
-                <button type="button" class="btn-ghost" onclick={openComplete} disabled={busy}>Mark finished</button>
-              </div>
+              <p class="muted text-sm">Nothing logged yet — start it from the progress panel above.</p>
             </div>
           {:else}
             <p class="muted text-sm py-3">No events logged for this run yet.</p>
           {/if}
 
-          {#if session && session.status !== "completed"}
-            <div class="tl-actions">
-              <button type="button" class="btn-amber" onclick={doQuickLog} disabled={busy}>{quickLabel}</button>
-              <button type="button" class="btn-ghost" onclick={openNote} disabled={busy}><Icon name="note" size={14} /> Note</button>
-              <button type="button" class="btn-ghost" onclick={() => openThrough()} disabled={busy}>{throughLabel}</button>
-              {#if seasons.length > 0 && currentSeason && currentSeason.total}
-                <button type="button" class="btn-ghost" onclick={() => finishSeason(currentSeason)} disabled={busy}>
-                  Finish season {currentSeason.season}
-                </button>
-              {/if}
-            </div>
-          {:else if session && session.status === "completed"}
-            <div class="tl-actions">
-              <button type="button" class="btn-ghost" onclick={openNote}><Icon name="note" size={14} /> Note</button>
-              {#if canRewatch}
-                <button type="button" class="btn-amber" onclick={rewatch} disabled={busy}>↻ {rewatchLabel(media.type)}</button>
-              {/if}
-            </div>
-          {/if}
         </div>
 
         <div class="journey-side">
-          <div class="panel side-card">
-            <div class="side-head">
-              <h3 class="side-title" style="margin:0">My review</h3>
-              {#if latestReview?.rating != null}
-                <Stars value={latestReview.rating} size="1rem" label={false} />
-              {/if}
-            </div>
-            {#if latestReview?.review}
-              <button type="button" class={latestReview.spoiler && !revealed[latestReview.sessionId] ? "review-text text-btn" : "review-text text-btn"} onclick={() => latestReview.spoiler && (revealed = { ...revealed, [latestReview.sessionId]: !revealed[latestReview.sessionId] })}>
-                {latestReview.review}
-              </button>
-              <div class="review-foot">
-                <span>{latestReview.reviewedAt ? fmtDate(latestReview.reviewedAt) : "Reviewed"}</span>
-                {#if latestReview.spoiler}<span>· spoilers {revealed[latestReview.sessionId] ? "shown" : "hidden"}</span>{/if}
-                {#if d.reviews.length > 1}
-                  <button type="button" class="link-btn" onclick={() => (tab = "review")}>history ({d.reviews.length})</button>
-                {/if}
-              </div>
-            {:else}
-              <p class="muted text-sm mt-2">No review yet.</p>
-              <button type="button" class="btn-ghost mt-3" onclick={() => (tab = "review")}>
-                <Icon name="note" size={15} /> {session ? "Write a review" : "Review"}
-              </button>
-            {/if}
-          </div>
-
           <div class="panel side-card">
             <h3 class="side-title">Dates</h3>
             <div class="kv"><span class="muted">Started</span><span>{session?.startedAt ? fmtDate(session.startedAt) : "—"}</span></div>
             <div class="kv"><span class="muted">Last activity</span><span>{lastActivity ? fmtDate(lastActivity) : "—"}</span></div>
             <div class="kv">
               <span class="muted">Sessions</span>
-              <span class="flex items-center gap-2">
-                {d.sessionsCount}
-                {#if canRewatch}
-                  <button type="button" class="link-btn inline" onclick={rewatch} disabled={busy}>{rewatchLabel(media.type)} ↻</button>
-                {/if}
-              </span>
+              <span>{d.sessionsCount}</span>
             </div>
           </div>
 
-          {#if seasons.length > 0}
-            <div class="panel side-card">
-              <h3 class="side-title">Seasons</h3>
-              <div class="season-list">
-                {#each seasons as s (s.season)}
-                  <button type="button" class={s.current ? "season-link cur" : "season-link"} onclick={() => openThrough(s.season)}>
-                    {#if s.done}
-                      S{s.season} ✓
-                    {:else if s.current}
-                      S{s.season} ▸ E{s.position}/{s.total ?? "?"}
-                    {:else}
-                      S{s.season}
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-              {#if progress?.nextLabel}
-                <div class="next-line">Next up: <strong>{progress.nextLabel}</strong></div>
-              {/if}
-            </div>
-          {/if}
         </div>
       </div>
     {:else if tab === "review"}
@@ -1781,10 +1841,7 @@
             {#if media.type === "collection"}
               <p class="muted text-sm">Reviews and ratings live on the individual items in this collection.</p>
             {:else}
-              <p class="muted text-sm">Start this title to rate it and write a review.</p>
-              {#if entry}
-                <button type="button" class="btn-amber mt-3" onclick={() => openStart()} disabled={busy}>Start</button>
-              {/if}
+              <p class="muted text-sm">Start this title from the progress panel above to rate it and write a review.</p>
             {/if}
           {/if}
         </div>
@@ -1811,9 +1868,9 @@
                       {r.review}
                     </button>
                     {#if r.spoiler && !revealed[r.sessionId]}
-                      <button type="button" class="link-btn" onclick={() => (revealed = { ...revealed, [r.sessionId]: true })}>
+                      <OutlineButton onclick={() => (revealed = { ...revealed, [r.sessionId]: true })}>
                         Spoiler — reveal
-                      </button>
+                      </OutlineButton>
                     {/if}
                   {/if}
                   <div class="muted text-xs mt-1">
@@ -1827,87 +1884,30 @@
       </div>
     {:else if tab === "children"}
       <div class="children-tab fade-up">
-        {#if isCollection && entry}
-          <div class="panel manage-panel">
-            <div class="manage-head">
-              <h3 class="side-title" style="margin:0">Collection items</h3>
-              <span class="muted text-xs">{d.children.length} item{d.children.length === 1 ? "" : "s"}</span>
-            </div>
-            <div class="manage-row">
-              <SearchableSelect
-                bind:value={addChildId}
-                options={availableChildren}
-                placeholder="Add an existing title from your library…"
-                ariaLabel="Add an existing title from your library"
-              />
-              <button type="button" class="btn-amber" disabled={!addChildId || childBusy} onclick={addExistingChild}>
-                Add
-              </button>
-            </div>
-            <form class="manage-row" onsubmit={(e) => { e.preventDefault(); createNewChild(); }}>
-              <input
-                class="input-dark"
-                type="text"
-                bind:value={newChildTitle}
-                placeholder="…or create a new child title and add it"
-                autocomplete="off"
-                aria-label="New child title"
-              />
-              <select class="input-dark narrow-select" bind:value={newChildKind} aria-label="New child type">
-                {#each ["movie", "tv", "anime", "manga", "book", "game", "comic"] as k}
-                  <option value={k}>{kindLabel(k)}</option>
-                {/each}
-              </select>
-              <button type="submit" class="btn-ghost" disabled={!newChildTitle.trim() || childBusy}>
-                Create &amp; add
-              </button>
-            </form>
-            <p class="manage-hint">
-              Collection status and progress are rolled up from these items. Drag items to set their order. Remove an
-              item to unlink it — it stays in your library.
-            </p>
-          </div>
-        {/if}
-
         {#if canAddSeasons && entry}
           <div class="panel manage-panel">
             <div class="manage-head">
-              <h3 class="side-title" style="margin:0">Seasons</h3>
-              <span class="muted text-xs">{seasons.length} season{seasons.length === 1 ? "" : "s"}</span>
+              <div class="seasons-title">
+                <h3 class="side-title" style="margin:0">Seasons</h3>
+                <span class="muted text-xs">{seasons.length} season{seasons.length === 1 ? "" : "s"}</span>
+              </div>
+              <OutlineButton size="md" onclick={openAddSeason}>
+                <Icon name="plus" size={15} /> Add season
+              </OutlineButton>
             </div>
-            <form class="manage-row" onsubmit={(e) => { e.preventDefault(); addCustomSeason(); }}>
-              <input
-                class="input-dark season-num"
-                type="text"
-                inputmode="numeric"
-                bind:value={newSeasonNumber}
-                placeholder="No. (auto)"
-                aria-label="Season number"
-              />
-              <input
-                class="input-dark"
-                type="text"
-                bind:value={newSeasonTitle}
-                placeholder="Season title (default: Season N)"
-                autocomplete="off"
-                aria-label="Season title"
-              />
-              <input
-                class="input-dark season-eps"
-                type="text"
-                inputmode="numeric"
-                bind:value={newSeasonEpisodes}
-                placeholder="Episodes"
-                aria-label="Episodes"
-              />
-              <button type="submit" class="btn-amber" disabled={seasonBusy}>
-                {seasonBusy ? "Adding…" : "Add season"}
-              </button>
-            </form>
-            <p class="manage-hint">
-              Locally added seasons can be tracked like imported ones (season pointer, finish season, watched
-              through). Set a season number to insert out of order; leave it blank to append.
-            </p>
+          </div>
+        {/if}
+        {#if isCollection && entry}
+          <div class="panel manage-panel">
+            <div class="manage-head">
+              <div class="seasons-title">
+                <h3 class="side-title" style="margin:0">Collection items</h3>
+                <span class="muted text-xs">{d.children.length} item{d.children.length === 1 ? "" : "s"}</span>
+              </div>
+              <OutlineButton size="md" onclick={openAddCollectionItem}>
+                <Icon name="plus" size={15} /> Add item
+              </OutlineButton>
+            </div>
           </div>
         {/if}
 
@@ -1916,8 +1916,8 @@
             <p class="font-semibold">{isCollection ? "This collection is empty" : "No seasons yet"}</p>
             <p class="muted text-sm mt-1">
               {isCollection
-                ? "Add an existing title from your library above, or create a new one."
-                : "Add a season above to start building this show."}
+                ? "Use Add item to add an existing title or create a new one."
+                : "Use Add season to start building this show."}
             </p>
           </div>
         {:else}
@@ -1955,16 +1955,6 @@
                   <ProgressBar percent={c.total > 0 ? (c.position / c.total) * 100 : 0} height={5} class="mt-1.5" />
                 {/if}
                 <div class="child-actions">
-                  {#if c.type === "season" && c.season != null && session && session.status !== "completed" && !c.done}
-                    <button type="button" class="mini-btn" onclick={() => openThrough(c.season!, Math.min(c.position + 1, c.total ?? c.position + 1))}>
-                      Watched through…
-                    </button>
-                    {#if c.current && c.total}
-                      <button type="button" class="mini-btn amber" onclick={() => finishSeason(seasons.find((s) => s.season === c.season)!)}>
-                        Finish season
-                      </button>
-                    {/if}
-                  {/if}
                   {#if entry && (c.type !== "season" || c.source === "custom")}
                     <button
                       type="button"
@@ -1983,6 +1973,219 @@
         {/if}
       </div>
     {/if}
+  </div>
+{/if}
+
+{#if listsOpen && entry}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (listsOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") listsOpen = false; }}>
+    <div class="dialog picker-dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Lists</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (listsOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">Add this title to one of your lists.</p>
+      {#if allLists.length === 0}
+        <p class="muted text-sm picker-empty">No lists yet.</p>
+        <button type="button" class="chip" onclick={() => { listsOpen = false; push("/lists"); }}>Create a list</button>
+      {:else}
+        <div class="picker-chips">
+          {#each allLists as l (l.id)}
+            <button type="button" class="chip" disabled={addingList === l.id} onclick={() => addToList(l.id)}>
+              {l.name}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if collectionsOpen && entry}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (collectionsOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") collectionsOpen = false; }}>
+    <div class="dialog picker-dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Collections</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (collectionsOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">File this title into one of your collections, or create a new one.</p>
+      {#if attachedCollections.length === 0}
+        <p class="muted text-sm picker-empty">Not in any collection yet.</p>
+      {:else}
+        <div class="picker-chips">
+          {#each attachedCollections as link (link.id)}
+            <span class="chip personal-tag-edit">
+              {link.name}
+              <span class="cc-count">{link.done}/{link.total}</span>
+              <button
+                type="button"
+                class="tag-remove-btn"
+                onclick={() => toggleCollection(link)}
+                disabled={collectionBusy === link.id}
+                aria-label={`Remove from ${link.name}`}
+                title="Remove from collection"
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </span>
+          {/each}
+        </div>
+      {/if}
+      <div class="dialog-label">Add to collection</div>
+      <SearchableSelect
+        bind:value={collectionSelect}
+        options={collectionOptions}
+        placeholder="Search or create a collection…"
+        ariaLabel="Search or create a collection"
+        creatable
+        createPrefix="Create collection"
+        onchoose={handleCollectionChoice}
+      />
+    </div>
+  </div>
+{/if}
+
+{#if tagsOpen && entry && d}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (tagsOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") tagsOpen = false; }}>
+    <div class="dialog picker-dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Personal tags</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (tagsOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">Add personal tags to organize and filter your library.</p>
+      {#if d.personalTags.length === 0}
+        <p class="muted text-sm picker-empty">No personal tags yet.</p>
+      {:else}
+        <div class="picker-chips">
+          {#each d.personalTags as t (t)}
+            <span class="chip personal-tag-edit">
+              {t}
+              <button
+                type="button"
+                class="tag-remove-btn"
+                onclick={() => removePersonalTag(t)}
+                disabled={tagBusy}
+                aria-label={`Remove tag ${t}`}
+                title="Remove tag"
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </span>
+          {/each}
+        </div>
+      {/if}
+      <div class="dialog-label">Add a tag</div>
+      <SearchableSelect
+        bind:value={tagSelect}
+        options={personalTagOptions}
+        placeholder="Search or create a tag…"
+        ariaLabel="Search or create a personal tag"
+        creatable
+        createPrefix="Create tag"
+        onchoose={handleTagChoice}
+      />
+    </div>
+  </div>
+{/if}
+
+{#if addCollectionItemOpen && media}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (addCollectionItemOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") addCollectionItemOpen = false; }}>
+    <div class="dialog picker-dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Add collection item</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (addCollectionItemOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">Add an existing title from your library or create a new child title.</p>
+      <div class="dialog-label">Add existing title</div>
+      <div class="manage-row">
+        <SearchableSelect
+          bind:value={addChildId}
+          options={availableChildren}
+          placeholder="Search your library…"
+          ariaLabel="Add an existing title from your library"
+        />
+        <button type="button" class="btn-amber" disabled={!addChildId || childBusy} onclick={addExistingChild}>
+          {childBusy ? "Adding…" : "Add"}
+        </button>
+      </div>
+      <div class="picker-divider"><span>or create a new title</span></div>
+      <form onsubmit={(e) => { e.preventDefault(); createNewChild(); }}>
+        <div class="child-form">
+          <label class="field">
+            <span>Title</span>
+            <input
+              class="input-dark"
+              type="text"
+              bind:value={newChildTitle}
+              placeholder="New child title"
+              autocomplete="off"
+            />
+          </label>
+          <label class="field">
+            <span>Type</span>
+            <SearchableSelect
+              bind:value={newChildKind}
+              options={childKindOptions}
+              ariaLabel="New child type"
+            />
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button type="button" class="btn-ghost" onclick={() => (addCollectionItemOpen = false)}>Cancel</button>
+          <button type="submit" class="btn-amber" disabled={!newChildTitle.trim() || childBusy}>
+            {childBusy ? "Adding…" : "Create & add"}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+{#if addSeasonOpen && entry}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div class="overlay" role="presentation" onclick={() => (addSeasonOpen = false)} onkeydown={(e: KeyboardEvent) => { if (e.key === "Escape") addSeasonOpen = false; }}>
+    <div class="dialog picker-dialog panel fade-up" role="dialog" aria-modal="true" tabindex="-1" onclick={(e: MouseEvent) => e.stopPropagation()}>
+      <div class="dialog-head">
+        <h3>Add season</h3>
+        <button type="button" class="icon-btn" aria-label="Close" onclick={() => (addSeasonOpen = false)}>
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <p class="muted text-sm dialog-desc">Add a local season to keep tracking more episodes. Leave the number blank to append.</p>
+      <form onsubmit={(e) => { e.preventDefault(); addCustomSeason(); }}>
+        <div class="season-form">
+          <label class="field">
+            <span>Season number</span>
+            <input class="input-dark" type="text" inputmode="numeric" bind:value={newSeasonNumber} placeholder="Auto" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Season title</span>
+            <input class="input-dark" type="text" bind:value={newSeasonTitle} placeholder="Season N" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Episodes</span>
+            <input class="input-dark" type="text" inputmode="numeric" bind:value={newSeasonEpisodes} placeholder="Optional" autocomplete="off" />
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button type="button" class="btn-ghost" onclick={() => (addSeasonOpen = false)}>Cancel</button>
+          <button type="submit" class="btn-amber" disabled={seasonBusy}>
+            {seasonBusy ? "Adding…" : "Add season"}
+          </button>
+        </div>
+      </form>
+    </div>
   </div>
 {/if}
 
@@ -2300,17 +2503,27 @@
     min-width: 0;
     padding-top: 0.15rem;
   }
+  .hero-title-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.65rem;
+    margin: 0 0 0.55rem;
+  }
   .hero-title {
+    flex: 1;
+    min-width: 0;
     font-size: clamp(21px, 3.4vw, 33px);
     font-weight: 800;
     letter-spacing: -0.025em;
     line-height: 1.08;
-    margin: 0 0 0.55rem;
+    margin: 0;
   }
   .hero-meta {
     color: var(--muted);
     font-size: 13px;
     line-height: 1.45;
+    min-width: 0;
   }
   .hero-actions {
     display: flex;
@@ -2321,61 +2534,85 @@
     scroll-margin-top: 0.75rem;
   }
   .status-wrap {
+    flex: 0 0 138px;
+    width: 138px;
+    max-width: 100%;
+  }
+  .status-wrap :global(.searchable-select) {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+  .hero-more-wrap {
     position: relative;
     display: inline-flex;
+  }
+  .hero-more {
+    display: inline-flex;
     align-items: center;
-  }
-  .status-select {
-    appearance: none;
-    background: rgba(var(--accent-rgb), 0.15);
-    color: var(--accent-soft);
-    border: 1px solid rgba(var(--accent-rgb), 0.3);
-    font-weight: 650;
-    font-size: 12px;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
     border-radius: 10px;
-    padding: 0.5rem 2.05rem 0.5rem 0.8rem;
-    cursor: pointer;
-    outline: none;
-    transition: background 0.15s ease;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: transparent;
+    color: var(--text-soft);
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1;
   }
-  .status-select:hover {
-    background: rgba(var(--accent-rgb), 0.25);
+  .hero-more:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.26);
+  }
+  .hero-menu {
+    position: absolute;
+    top: calc(100% + 0.35rem);
+    right: 0;
+    z-index: 45;
+    min-width: 170px;
+    padding: 0.3rem;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+  .hero-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    width: 100%;
+    padding: 0.48rem 0.55rem;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-soft);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .hero-menu-item:hover {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.07);
   }
   .rating-pill {
     display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.3rem;
     background: var(--chip);
-    border-radius: 13px;
-    padding: 0.55rem 0.8rem;
-    font-size: 12px;
+    border-radius: 999px;
+    padding: 0.28rem 0.6rem;
+    font-size: 11px;
     font-weight: 650;
     color: var(--text-soft);
-  }
-  .hero-actions .chip {
-    background: transparent;
-    color: var(--muted);
-    border: 1px solid transparent;
-    padding: 0.45rem 0.7rem;
-    font-size: 12px;
-    font-weight: 550;
-  }
-  .hero-actions .chip:hover {
-    color: var(--text);
-    background: rgba(255, 255, 255, 0.05);
-  }
-  .fav-btn.faved {
-    color: var(--accent-soft);
-    background: rgba(var(--accent-rgb), 0.15);
-    border-color: rgba(var(--accent-rgb), 0.3);
-  }
-  .fav-btn.faved:hover {
-    background: rgba(var(--accent-rgb), 0.25);
-    color: var(--accent-soft);
-  }
-  .log-btn {
-    padding: 0.5rem 0.85rem;
-    font-size: 12px;
+    flex-shrink: 0;
+    margin-top: 0.2rem;
   }
   /* Soft action language shared with Continue cards: tinted accent primary,
      transparent ghost secondary. */
@@ -2416,37 +2653,54 @@
   .btn-ghost:disabled {
     opacity: 0.5;
   }
-  .list-picker {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-    padding: 0.6rem 0.7rem;
-    margin-top: 0.65rem;
-    background: var(--panel-2);
+  .hero-actions.android {
+    gap: 0.4rem;
   }
-  .progress-block {
+  .hero-actions.android .status-wrap {
+    order: 1;
+    flex: 1 1 110px;
+    width: auto;
+    min-width: 0;
+  }
+  .hero-actions.android :global(.android-fav) {
+    order: 2;
+    flex-shrink: 0;
+    padding: 0.4rem 0.6rem;
+    font-size: 11px;
+  }
+  .hero-actions.android .hero-more-wrap {
+    order: 3;
+    flex-shrink: 0;
+  }
+  .progress-panel {
     margin-top: 1.15rem;
-    max-width: 720px;
+    padding: 1rem 1.1rem;
   }
-  .progress-line {
+  .progress-head {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     gap: 0.75rem;
     flex-wrap: wrap;
-    font-size: 12px;
-    color: var(--text-soft);
-    margin-bottom: 0.45rem;
+    margin-bottom: 0.6rem;
   }
-  .next-up {
-    color: var(--accent-soft);
-    font-weight: 600;
+  .progress-current {
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .progress-overall {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .progress-bar-wrap {
+    width: 100%;
   }
   .seg-bar {
     display: flex;
+    align-items: center;
     gap: 4px;
-    margin-top: 0.45rem;
   }
   .seg {
     height: 6px;
@@ -2455,6 +2709,11 @@
     overflow: hidden;
     flex-basis: 0;
     min-width: 6px;
+    transition: height 0.15s ease;
+  }
+  .seg.current {
+    height: 8px;
+    border-radius: 4px;
   }
   .seg-fill {
     height: 100%;
@@ -2463,6 +2722,33 @@
   }
   .seg-fill.current {
     background: var(--accent);
+  }
+  .progress-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 0.9rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  @media (max-width: 699px) {
+    .progress-actions {
+      justify-content: flex-start;
+    }
+    .progress-actions > button {
+      flex: 1 1 calc(50% - 0.25rem);
+      min-width: 0;
+    }
+  }
+  .progress-actions .btn-ghost {
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: var(--text-soft);
+  }
+  .progress-actions .btn-ghost:hover {
+    border-color: rgba(255, 255, 255, 0.26);
+    background: rgba(255, 255, 255, 0.06);
   }
   .tabs {
     display: flex;
@@ -2485,10 +2771,15 @@
   .journey-grid,
   .review-grid {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.9rem;
     margin-top: 1.1rem;
     align-items: start;
+  }
+  .about-grid > *,
+  .journey-grid > *,
+  .review-grid > * {
+    min-width: 0;
   }
   @media (min-width: 960px) {
     .about-grid {
@@ -2502,15 +2793,102 @@
     }
   }
   .about-main {
+    min-width: 0;
     padding: 1.2rem 1.25rem;
+    background:
+      radial-gradient(120% 80% at 100% 0%, rgba(var(--accent-rgb), 0.07), transparent 55%),
+      var(--panel);
+  }
+  .about-main .panel-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: var(--muted);
+    margin-bottom: 0.85rem;
+  }
+  .stat-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 0.55rem;
+    margin-bottom: 1rem;
+  }
+  .stat-tile {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+    padding: 0.65rem 0.7rem;
+    border-radius: 13px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.025);
+    transition:
+      border-color 0.15s ease,
+      background 0.15s ease;
+  }
+  .stat-tile:hover {
+    border-color: rgba(var(--accent-rgb), 0.22);
+    background: rgba(var(--accent-rgb), 0.045);
+  }
+  .stat-icon {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    background: rgba(var(--accent-rgb), 0.12);
+    color: var(--accent-soft);
+    font-size: 15px;
+    line-height: 1;
+  }
+  .stat-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    min-width: 0;
+  }
+  .stat-copy .fact-value {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .status-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
+  }
+  .overview-wrap {
+    position: relative;
+  }
+  .overview-wrap.clamped .overview {
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .overview-wrap.clamped::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0.75rem;
+    height: 2.2rem;
+    background: linear-gradient(to bottom, transparent, var(--panel));
+    pointer-events: none;
   }
   .overview {
     color: var(--text-soft);
     font-size: 13px;
     line-height: 1.65;
-    margin: 0 0 1rem;
+    margin: 0 0 0.6rem;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
     max-width: 72ch;
+  }
+  .overview-toggle {
+    margin-bottom: 1rem;
   }
   .genre-row {
     display: flex;
@@ -2534,14 +2912,19 @@
   .tag-groups {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
+    gap: 0.85rem;
     margin-bottom: 1rem;
+    min-width: 0;
   }
-  .tag-group {
-    display: grid;
-    grid-template-columns: 132px 1fr;
-    gap: 0.6rem;
-    align-items: start;
+  .tag-section {
+    min-width: 0;
+  }
+  .tag-heading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 0.38rem;
   }
   .tag-kind {
     font-size: 10px;
@@ -2549,14 +2932,38 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     font-weight: 650;
-    padding-top: 0.32rem;
+  }
+  .tag-count {
+    font-size: 9.5px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+    padding: 0.05rem 0.35rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+  }
+  .tag-more {
+    margin-left: auto;
+    display: inline-flex;
   }
   .tag-list {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
     gap: 0.4rem;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 0.2rem;
+    scrollbar-width: thin;
+  }
+  .tag-list.expanded {
+    flex-wrap: wrap;
+    overflow-x: visible;
   }
   .tag-chip {
+    flex-shrink: 0;
     background: var(--chip);
     color: #d5dae2;
     font-size: 11px;
@@ -2564,15 +2971,22 @@
     border-radius: 999px;
     padding: 0.25rem 0.7rem;
     cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease;
+    transition:
+      background 0.15s ease,
+      color 0.15s ease,
+      transform 0.12s ease;
   }
   .tag-chip:hover {
     background: rgba(var(--accent-rgb), 0.22);
     color: var(--text);
+    transform: translateY(-1px);
   }
   .personal-tag-group {
-    padding-bottom: 0.65rem;
+    padding-bottom: 0.75rem;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .tag-empty {
+    margin: 0.35rem 0 0;
   }
   .tag-chip.personal-tag-chip {
     background: rgba(var(--accent-rgb), 0.14);
@@ -2593,9 +3007,6 @@
   .tag-chip.add-tag-chip:hover {
     color: var(--text);
     background: rgba(255, 255, 255, 0.05);
-  }
-  .tag-picker {
-    align-items: center;
   }
   .personal-tag-edit {
     display: inline-flex;
@@ -2621,25 +3032,17 @@
   .tag-remove-btn:hover {
     color: var(--danger);
   }
-  .tag-select-row {
-    flex: 1 1 260px;
-    min-width: 200px;
+  .picker-dialog {
+    width: min(460px, 100%);
   }
-  @media (max-width: 560px) {
-    .tag-group {
-      grid-template-columns: 1fr;
-      gap: 0.25rem;
-    }
-    .tag-kind {
-      padding-top: 0;
-    }
+  .picker-empty {
+    margin: 0 0 0.4rem;
   }
-  .entry-facts {
+  .picker-chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 1.4rem;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    padding-top: 0.9rem;
+    gap: 0.4rem;
+    margin-bottom: 0.5rem;
   }
   .fact {
     display: flex;
@@ -2686,12 +3089,6 @@
     font-weight: 600;
     padding: 0.25rem 0;
   }
-  .danger-text {
-    color: #e58a8a;
-  }
-  .danger-text:hover {
-    color: var(--danger);
-  }
   .btn-ghost.danger {
     background: rgba(248, 113, 113, 0.14);
     border-color: rgba(248, 113, 113, 0.3);
@@ -2715,7 +3112,41 @@
   .facts-list {
     display: flex;
     flex-direction: column;
-    gap: 0.8rem;
+  }
+  .facts-list .fact {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.42rem 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .facts-list .fact:first-child {
+    padding-top: 0;
+  }
+  .facts-list .fact:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .facts-list .fact-value {
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .source-title {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+  .source-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--accent-soft);
+    background: rgba(var(--accent-rgb), 0.12);
+    border: 1px solid rgba(var(--accent-rgb), 0.22);
+    border-radius: 999px;
+    padding: 0.1rem 0.42rem;
   }
   .source-note {
     margin: 0;
@@ -2738,7 +3169,7 @@
   }
   .tl-row {
     display: grid;
-    grid-template-columns: 52px 18px 1fr;
+    grid-template-columns: 78px 18px 1fr;
     gap: 0.45rem;
     padding-bottom: 1.05rem;
   }
@@ -2853,41 +3284,8 @@
     align-items: center;
     gap: 0.45rem;
   }
-  .tl-date-btn {
-    background: transparent;
-    border: 0;
-    padding: 0;
-    color: var(--muted);
-    font-size: 10px;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    cursor: pointer;
-  }
-  .tl-date-btn:hover {
-    color: var(--accent-soft);
-  }
-  .tl-date-btn.danger:hover {
-    color: #f87171;
-  }
   .tl-confirm {
     color: #f0b0b0;
-  }
-  .tl-date-btn:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .tl-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin-top: 1.1rem;
-    padding-top: 1rem;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-  }
-  .tl-actions .btn-amber,
-  .tl-actions .btn-ghost {
-    padding: 0.55rem 0.9rem;
-    font-size: 12px;
   }
   .no-session {
     padding: 0.4rem 0 0.2rem;
@@ -2899,47 +3297,8 @@
     gap: 0.75rem;
     margin-bottom: 0.65rem;
   }
-  .review-text {
-    color: var(--text-soft);
-    font-size: 12.5px;
-    line-height: 1.6;
-    margin: 0;
-    white-space: pre-wrap;
-  }
-  .review-text {
-    display: block;
-    width: 100%;
-    text-align: left;
-    background: transparent;
-    border: 0;
-    padding: 0;
-    font-family: inherit;
-  }
   .text-btn {
     cursor: default;
-  }
-  .review-foot {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    align-items: center;
-    color: var(--dim);
-    font-size: 10.5px;
-    margin-top: 0.65rem;
-  }
-  .link-btn {
-    background: transparent;
-    border: 0;
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: 600;
-    padding: 0;
-  }
-  .link-btn:hover {
-    text-decoration: underline;
-  }
-  .link-btn.inline {
-    font-size: 11px;
   }
   .kv {
     display: flex;
@@ -2947,35 +3306,6 @@
     gap: 1rem;
     font-size: 12px;
     padding: 0.28rem 0;
-  }
-  .season-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem 0.75rem;
-    font-size: 12px;
-  }
-  .season-link {
-    background: transparent;
-    border: 0;
-    padding: 0;
-    color: var(--text-soft);
-    font-weight: 550;
-    font-size: 12px;
-  }
-  .season-link:hover {
-    color: var(--text);
-  }
-  .season-link.cur {
-    color: var(--accent);
-    font-weight: 700;
-  }
-  .next-line {
-    font-size: 11.5px;
-    color: var(--muted);
-    margin-top: 0.7rem;
-  }
-  .next-line strong {
-    color: var(--accent-soft);
   }
   .review-editor {
     padding: 1.2rem 1.25rem;
@@ -3111,7 +3441,7 @@
   .mini-btn {
     background: transparent;
     color: var(--muted);
-    border: 1px solid transparent;
+    border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 10px;
     padding: 0.32rem 0.55rem;
     font-size: 10px;
@@ -3120,15 +3450,6 @@
   .mini-btn:hover {
     color: var(--text);
     background: rgba(255, 255, 255, 0.05);
-  }
-  .mini-btn.amber {
-    background: rgba(var(--accent-rgb), 0.15);
-    border-color: rgba(var(--accent-rgb), 0.3);
-    color: var(--accent-soft);
-    font-weight: 650;
-  }
-  .mini-btn.amber:hover {
-    background: rgba(var(--accent-rgb), 0.25);
   }
   /* dialogs */
   .overlay {
@@ -3255,6 +3576,40 @@
   .edit-span {
     grid-column: 1 / -1;
   }
+  .season-form {
+    display: grid;
+    grid-template-columns: 110px minmax(0, 1fr) 110px;
+    gap: 0.65rem;
+  }
+  .child-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 140px;
+    gap: 0.65rem;
+    align-items: start;
+  }
+  .picker-divider {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0.95rem 0 0.15rem;
+    color: var(--dim);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .picker-divider::before,
+  .picker-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+  @media (max-width: 560px) {
+    .season-form,
+    .child-form {
+      grid-template-columns: 1fr;
+    }
+  }
   .edit-foot {
     align-items: center;
     flex-wrap: wrap;
@@ -3308,9 +3663,15 @@
   }
   .manage-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
+  }
+  .seasons-title {
+    display: flex;
+    align-items: baseline;
+    gap: 0.45rem;
+    flex-wrap: wrap;
   }
   .manage-row {
     display: flex;
@@ -3318,27 +3679,7 @@
     flex-wrap: wrap;
     align-items: center;
   }
-  .manage-row .input-dark {
-    flex: 1;
-    min-width: 150px;
-    font-size: 12.5px;
-    padding: 0.55rem 0.75rem;
-  }
-  .manage-row .narrow-select {
-    flex: 0 0 auto;
-    width: auto;
-    min-width: 104px;
-  }
-  .manage-row .season-num {
-    flex: 0 0 104px;
-    min-width: 0;
-  }
-  .manage-row .season-eps {
-    flex: 0 0 112px;
-    min-width: 0;
-  }
-  .manage-row .btn-amber,
-  .manage-row .btn-ghost {
+  .manage-row .btn-amber {
     padding: 0.55rem 0.9rem;
     font-size: 12px;
     white-space: nowrap;

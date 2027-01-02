@@ -13,6 +13,7 @@
   import Stars from "$components/Stars.svelte";
   import Poster from "$components/Poster.svelte";
   import Icon from "$components/Icon.svelte";
+  import OutlineButton from "$components/OutlineButton.svelte";
 
   const PAGE_SIZE = 50;
   let includeProgress = $state(diaryState.includeProgress);
@@ -181,7 +182,7 @@
                         {it.review}
                       </button>
                       {#if it.spoiler && !revealed[it.id]}
-                        <button type="button" class="reveal-btn" onclick={() => toggleReveal(it.id)}>Spoiler — tap to reveal</button>
+                        <OutlineButton onclick={() => toggleReveal(it.id)}>Spoiler — tap to reveal</OutlineButton>
                       {/if}
                     {/if}
                   {:else}
@@ -333,14 +334,6 @@
   .d-note {
     font-style: italic;
     color: #c3cad5;
-  }
-  .reveal-btn {
-    background: transparent;
-    border: 0;
-    color: var(--accent);
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 0.2rem 0;
   }
   .d-event {
     display: flex;

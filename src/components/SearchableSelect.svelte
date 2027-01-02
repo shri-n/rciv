@@ -258,6 +258,10 @@
     top: calc(100% + 0.3rem);
     left: 0;
     right: 0;
+    width: 100%;
+    min-width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     z-index: 40;
     max-height: 260px;
     overflow-y: auto;
@@ -276,6 +280,8 @@
     justify-content: space-between;
     gap: 0.6rem;
     width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
     padding: 0.5rem 0.6rem;
     border: 0;
     border-radius: 8px;

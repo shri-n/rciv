@@ -113,22 +113,22 @@ pub fn format_progress_label(
         }
     } else {
         match unit {
-            Some("ep") => format!("E {}/{}", watched, opt_total(total)),
-            Some("pg") => format!("p {}/{}", watched, opt_total(total)),
-            Some("ch") => format!("Ch {}/{}", watched, opt_total(total)),
-            Some("h") => format!("{}h/{}", watched, opt_total(total)),
+            Some("ep") => format!("E {} of {}", watched, opt_total(total)),
+            Some("pg") => format!("p {} of {}", watched, opt_total(total)),
+            Some("ch") => format!("ch {} of {}", watched, opt_total(total)),
+            Some("h") => format!("{} of {} h", watched, opt_total(total)),
             Some("min") => {
                 if let Some(t) = total {
                     if t > 0 && watched >= t {
                         "Watched".into()
                     } else {
-                        format!("{} / {} min", watched, t)
+                        format!("{} of {} min", watched, t)
                     }
                 } else {
                     format!("{} min", watched)
                 }
             }
-            _ => format!("{}/{}", watched, opt_total(total)),
+            _ => format!("{} of {}", watched, opt_total(total)),
         }
     }
 }
