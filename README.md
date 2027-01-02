@@ -21,7 +21,7 @@ Everything is local-first: no account, no cloud, and API keys are kept in the OS
 
 ## Demo
 
-[▶ Watch the demo](./docs/demo.webm)
+[demo.webm](https://github.com/user-attachments/assets/5e651989-ad1d-4ecb-823d-2e4682b2c332)
 
 ## Syncing between Android and PC
 
